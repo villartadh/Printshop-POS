@@ -13,11 +13,13 @@ import { DataTable } from '../../components/ui/DataTable.tsx';
 import { BreakdownBarList } from '../../components/ui/Charts.tsx';
 import { RevenueTrendDashboard } from '../../components/finance/RevenueTrendDashboard.tsx';
 import { FinancialDashboard } from '../../components/finance/FinancialDashboard.tsx';
+import { SalesOverviewDashboard } from '../../components/finance/SalesOverviewDashboard.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
 import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
 
 export const ExpensesReportsModule: React.FC = () => {
   const {
+    session,
     settings,
     transactions,
     expenses,
@@ -33,9 +35,10 @@ export const ExpensesReportsModule: React.FC = () => {
   } = useApp();
   const taxCurr = settings.taxAndCurrency;
   const canManageExpenses = hasPermission ? hasPermission('manage_expenses') : false;
+  const canViewAnalytics = session ? hasPermission('view_analytics') : true;
 
   const [tab, setTab] = useState<
-    'overview' | 'sales' | 'expenses' | 'by_service' | 'by_cashier' | 'refunds'
+    'overview' | 'sales_overview' | 'sales' | 'expenses' | 'by_service' | 'by_cashier' | 'refunds'
   >('overview');
   const [dateFrom, setDateFrom] = useState(
     new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10),
@@ -144,6 +147,7 @@ export const ExpensesReportsModule: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
           {[
             { id: 'overview', label: 'Financial Dashboard' },
+            { id: 'sales_overview', label: 'Sales Overview' },
             { id: 'sales', label: `Sales Ledger (${rangedTxns.length})` },
             { id: 'expenses', label: `Expenses (${rangedExpenses.length})` },
             { id: 'by_service', label: 'Service & Category' },
@@ -273,6 +277,22 @@ export const ExpensesReportsModule: React.FC = () => {
               </Card>
             </div>
           </>
+        )}
+
+        {tab === 'sales_overview' && (
+          <Card>
+            <SalesOverviewDashboard
+              transactions={transactions}
+              services={services}
+              categories={categories}
+              expenses={expenses}
+              taxCurrency={taxCurr}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+              canViewAnalytics={canViewAnalytics}
+              onOpenPos={() => setActiveModule('pos')}
+            />
+          </Card>
         )}
 
         {tab === 'sales' && (

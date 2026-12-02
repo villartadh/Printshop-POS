@@ -1,9 +1,19 @@
+export type CameraPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
+
+export interface CameraPermissionRequestResult {
+  granted: boolean;
+  state: CameraPermissionState;
+  devices: Array<{ id: string; label: string }>;
+  error?: string;
+}
+
 export interface HardwareCapabilityReport {
   browserPrintSupported: boolean;
   webSerialSupported: boolean;
   webUsbSupported: boolean;
   webBluetoothSupported: boolean;
   cameraSupported: boolean;
+  cameraPermissionApiSupported: boolean;
   barcodeDetectorSupported: boolean;
 }
 
@@ -18,9 +28,161 @@ export function detectHardwareCapabilities(): HardwareCapabilityReport {
     webBluetoothSupported: 'bluetooth' in nav,
     cameraSupported:
       typeof navigator !== 'undefined' &&
-      Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia),
+      Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'),
+    cameraPermissionApiSupported:
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.permissions && typeof navigator.permissions.query === 'function'),
     barcodeDetectorSupported: 'BarcodeDetector' in win,
   };
+}
+
+function normalizePermissionState(state: string | undefined): CameraPermissionState {
+  if (state === 'granted' || state === 'denied' || state === 'prompt') {
+    return state;
+  }
+  return 'prompt';
+}
+
+export async function queryCameraPermission(): Promise<CameraPermissionState> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function'
+  ) {
+    return 'unsupported';
+  }
+  if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+    return 'prompt';
+  }
+  try {
+    const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+    return normalizePermissionState(status?.state);
+  } catch {
+    return 'prompt';
+  }
+}
+
+export async function subscribeCameraPermission(
+  onChange: (state: CameraPermissionState) => void,
+): Promise<() => void> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function'
+  ) {
+    onChange('unsupported');
+    return () => {};
+  }
+  if (!navigator.permissions || typeof navigator.permissions.query !== 'function') {
+    onChange('prompt');
+    return () => {};
+  }
+
+  try {
+    const status = await navigator.permissions.query({ name: 'camera' as PermissionName });
+    onChange(normalizePermissionState(status?.state));
+    const listener = () => {
+      onChange(normalizePermissionState(status?.state));
+    };
+    if (typeof status.addEventListener === 'function') {
+      status.addEventListener('change', listener);
+      return () => status.removeEventListener('change', listener);
+    }
+    status.onchange = listener;
+    return () => {
+      if (status.onchange === listener) {
+        status.onchange = null;
+      }
+    };
+  } catch {
+    onChange('prompt');
+    return () => {};
+  }
+}
+
+export async function requestCameraAccess(): Promise<CameraPermissionRequestResult> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function'
+  ) {
+    return {
+      granted: false,
+      state: 'unsupported',
+      devices: [],
+      error: 'Camera hardware API is unavailable in this browser or context (requires HTTPS or localhost).',
+    };
+  }
+
+  let stream: MediaStream | null = null;
+  try {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+    } catch (firstErr) {
+      const name = firstErr instanceof Error ? firstErr.name : '';
+      if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } else {
+        throw firstErr;
+      }
+    }
+
+    if (stream && typeof stream.getTracks === 'function') {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track cleanup errors
+        }
+      });
+    }
+
+    let devices: Array<{ id: string; label: string }> = [];
+    if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+      try {
+        const all = await navigator.mediaDevices.enumerateDevices();
+        devices = all
+          .filter((d) => d.kind === 'videoinput')
+          .map((d, idx) => ({
+            id: d.deviceId,
+            label: d.label || `Camera ${idx + 1}`,
+          }));
+      } catch {
+        devices = [];
+      }
+    }
+
+    return {
+      granted: true,
+      state: 'granted',
+      devices,
+    };
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
+    const errMsg = err instanceof Error ? err.message : 'Unable to access camera hardware.';
+    const isDenied =
+      errName === 'NotAllowedError' ||
+      errName === 'PermissionDeniedError' ||
+      /Permission|NotAllowed|denied/i.test(errMsg);
+    const isNotFound =
+      errName === 'NotFoundError' ||
+      errName === 'DevicesNotFoundError' ||
+      /NotFound|Requested device not found/i.test(errMsg);
+
+    return {
+      granted: false,
+      state: isDenied ? 'denied' : 'prompt',
+      devices: [],
+      error: isDenied
+        ? 'Camera permission denied. Allow camera access in your browser site permissions and retry.'
+        : isNotFound
+          ? 'No camera hardware device was detected on this device.'
+          : errMsg,
+    };
+  }
 }
 
 export async function requestUsbPrinterDevice(): Promise<{ name: string; vendorId: number; productId: number } | null> {

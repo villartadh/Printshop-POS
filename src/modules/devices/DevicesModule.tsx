@@ -3,9 +3,13 @@ import { Bluetooth, Camera, Printer, RefreshCw, Usb } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
   detectHardwareCapabilities,
+  queryCameraPermission,
   requestBluetoothDevice,
+  requestCameraAccess,
   requestSerialPrinterPort,
   requestUsbPrinterDevice,
+  subscribeCameraPermission,
+  type CameraPermissionState,
 } from '../../services/hardwareService.ts';
 import { appendDiagnosticLog, getDiagnosticLogs } from '../../services/offlineDb.ts';
 import type { DiagnosticLogEntry } from '../../shared/types.ts';
@@ -26,6 +30,10 @@ export const DevicesModule: React.FC = () => {
   const [pairedDevices, setPairedDevices] = useState<PairedDevice[]>([]);
   const [diagLogs, setDiagLogs] = useState<DiagnosticLogEntry[]>([]);
   const [testPrintOpen, setTestPrintOpen] = useState(false);
+  const [cameraPermission, setCameraPermission] = useState<CameraPermissionState>(
+    caps.cameraSupported ? 'prompt' : 'unsupported',
+  );
+  const [testingCamera, setTestingCamera] = useState(false);
 
   const loadLogs = async () => {
     setDiagLogs(await getDiagnosticLogs());
@@ -33,6 +41,23 @@ export const DevicesModule: React.FC = () => {
 
   useEffect(() => {
     void loadLogs();
+    let unsub = () => {};
+    let cancelled = false;
+
+    void queryCameraPermission().then((state) => {
+      if (!cancelled) setCameraPermission(state);
+    });
+    void subscribeCameraPermission((state) => {
+      if (!cancelled) setCameraPermission(state);
+    }).then((cleanup) => {
+      if (cancelled) cleanup();
+      else unsub = cleanup;
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   const handleUsb = async () => {
@@ -118,6 +143,38 @@ export const DevicesModule: React.FC = () => {
     }
   };
 
+  const handleTestCamera = async () => {
+    setTestingCamera(true);
+    try {
+      const result = await requestCameraAccess();
+      setCameraPermission(result.state);
+      if (result.granted) {
+        const devCount = result.devices.length;
+        await appendDiagnosticLog({
+          level: 'info',
+          category: 'hardware',
+          message: `Camera permission granted (${devCount} camera device${devCount === 1 ? '' : 's'} ready)`,
+        });
+        notify(
+          devCount > 0
+            ? `Camera access granted (${devCount} camera${devCount === 1 ? '' : 's'} detected).`
+            : 'Camera access granted.',
+          'success',
+        );
+      } else {
+        await appendDiagnosticLog({
+          level: 'warn',
+          category: 'hardware',
+          message: result.error || 'Camera permission denied or unavailable.',
+        });
+        notify(result.error || 'Unable to access camera.', 'error');
+      }
+      void loadLogs();
+    } finally {
+      setTestingCamera(false);
+    }
+  };
+
   const sampleTxn = transactions[0] || null;
 
   return (
@@ -192,17 +249,43 @@ export const DevicesModule: React.FC = () => {
 
         <Card className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold">Bluetooth & Scanner</span>
+            <span className="text-sm font-semibold">Camera &amp; Barcode Scanner</span>
             <StatusIndicator
-              tone={caps.webBluetoothSupported || caps.cameraSupported ? 'info' : 'neutral'}
-              label={caps.cameraSupported ? 'Camera Ready' : 'Check Browser'}
+              tone={
+                cameraPermission === 'granted'
+                  ? 'success'
+                  : cameraPermission === 'denied'
+                    ? 'error'
+                    : caps.cameraSupported
+                      ? 'warning'
+                      : 'neutral'
+              }
+              label={
+                cameraPermission === 'granted'
+                  ? 'Permission Granted'
+                  : cameraPermission === 'denied'
+                    ? 'Blocked'
+                    : caps.cameraSupported
+                      ? 'Needs Permission'
+                      : 'Unavailable'
+              }
             />
           </div>
           <p className="text-xs text-[var(--pos-text-muted)]">
-            BarcodeDetector: {caps.barcodeDetectorSupported ? 'Native' : 'Keyboard Wedge'} · Web Bluetooth:{' '}
+            BarcodeDetector: {caps.barcodeDetectorSupported ? 'Native' : 'Keyboard / Html5Qrcode'} · Web Bluetooth:{' '}
             {caps.webBluetoothSupported ? 'Available' : 'Unavailable'}
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={testingCamera}
+              disabled={!caps.cameraSupported}
+              onClick={() => void handleTestCamera()}
+            >
+              <Camera className="w-3.5 h-3.5" />
+              {cameraPermission === 'granted' ? 'Verify Camera' : 'Allow Camera'}
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -212,10 +295,6 @@ export const DevicesModule: React.FC = () => {
               <Bluetooth className="w-3.5 h-3.5" />
               Pair Bluetooth
             </Button>
-            <span className="inline-flex items-center gap-1 text-xs text-[var(--pos-text-muted)] px-2">
-              <Camera className="w-3.5 h-3.5" />
-              {caps.cameraSupported ? 'Camera API OK' : 'No Camera API'}
-            </span>
           </div>
         </Card>
       </div>

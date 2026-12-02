@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { RefreshCw, WifiOff } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { ErrorState, LoadingState } from '../ui/Overlays.tsx';
@@ -44,6 +45,11 @@ export const AppShell: React.FC = () => {
     closeAlertSettingsModal,
     canAccessModule,
     hasPermission,
+    isOnline,
+    isSyncing,
+    outbox,
+    offlineDbStatus,
+    syncNow,
   } = useApp();
 
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
@@ -168,6 +174,46 @@ export const AppShell: React.FC = () => {
           onOpenSearch={() => setSearchOpen(true)}
           onOpenDevices={() => setActiveModule('devices')}
         />
+
+        {(!isOnline ||
+          isSyncing ||
+          outbox.length > 0 ||
+          offlineDbStatus.outboxCount > 0) && (
+          <div
+            data-testid="pwa-sync-status-strip"
+            className={`px-3 sm:px-5 py-1.5 border-b border-[var(--pos-border)] text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+              isSyncing
+                ? 'bg-[var(--pos-primary)]/10 text-[var(--pos-primary)]'
+                : !isOnline
+                  ? 'bg-[#D97706]/10 text-[#B45309] dark:text-[#FBBF24]'
+                  : 'bg-[var(--pos-surface)] text-[var(--pos-text-muted)]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {isSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate font-medium">
+                {isSyncing
+                  ? `Syncing ${Math.max(outbox.length, offlineDbStatus.outboxCount)} queued change(s) from IndexedDB…`
+                  : !isOnline
+                    ? `Offline Mode · IndexedDB (${Math.max(outbox.length, offlineDbStatus.outboxCount)} queued locally)`
+                    : `Online · ${Math.max(outbox.length, offlineDbStatus.outboxCount)} local IndexedDB change(s) pending sync`}
+              </span>
+            </div>
+            {isOnline && !isSyncing && Math.max(outbox.length, offlineDbStatus.outboxCount) > 0 && (
+              <button
+                type="button"
+                onClick={() => void syncNow({ includeConflicts: true })}
+                className="text-xs font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
+              >
+                Sync Now
+              </button>
+            )}
+          </div>
+        )}
 
         <main
           className={`flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 ${

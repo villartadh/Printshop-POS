@@ -322,19 +322,29 @@ catalogRouter.post(
       return res.status(409).json({ error: `A service with SKU "${s.sku}" already exists.` });
     }
 
+    if (s.barcode) {
+      const barcodeConflict = db
+        .prepare("SELECT id FROM services WHERE barcode != '' AND LOWER(barcode) = LOWER(?)")
+        .get(s.barcode) as { id: string } | undefined;
+      if (barcodeConflict) {
+        return res.status(409).json({ error: `A service with barcode "${s.barcode}" already exists.` });
+      }
+    }
+
     const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : genId('srv');
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO services (
-        id, sku, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
+        id, sku, barcode, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
         cost_estimate, requires_configuration, requires_production_job, allow_custom_dimensions,
         allow_pages_and_copies, allow_rush_fee, rush_fee_percent, default_design_fee,
         bulk_tiers_json, formula_expression, attribute_groups_json, consumables_json,
         is_favorite, is_archived, is_demo, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     `).run(
       id,
       s.sku,
+      s.barcode || '',
       s.name,
       s.categoryId,
       s.description,
@@ -410,10 +420,19 @@ catalogRouter.put(
       return res.status(409).json({ error: `A service with SKU "${s.sku}" already exists.` });
     }
 
+    if (s.barcode) {
+      const barcodeConflict = db
+        .prepare("SELECT id FROM services WHERE barcode != '' AND LOWER(barcode) = LOWER(?) AND id != ?")
+        .get(s.barcode, id) as { id: string } | undefined;
+      if (barcodeConflict) {
+        return res.status(409).json({ error: `A service with barcode "${s.barcode}" already exists.` });
+      }
+    }
+
     const now = new Date().toISOString();
     db.prepare(`
       UPDATE services SET
-        sku = ?, name = ?, category_id = ?, description = ?, icon_name = ?, pricing_method = ?,
+        sku = ?, barcode = ?, name = ?, category_id = ?, description = ?, icon_name = ?, pricing_method = ?,
         base_price = ?, unit_label = ?, cost_estimate = ?, requires_configuration = ?,
         requires_production_job = ?, allow_custom_dimensions = ?, allow_pages_and_copies = ?,
         allow_rush_fee = ?, rush_fee_percent = ?, default_design_fee = ?, bulk_tiers_json = ?,
@@ -422,6 +441,7 @@ catalogRouter.put(
       WHERE id = ?
     `).run(
       s.sku,
+      s.barcode || '',
       s.name,
       s.categoryId,
       s.description,
@@ -506,15 +526,16 @@ catalogRouter.post(
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO services (
-        id, sku, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
+        id, sku, barcode, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
         cost_estimate, requires_configuration, requires_production_job, allow_custom_dimensions,
         allow_pages_and_copies, allow_rush_fee, rush_fee_percent, default_design_fee,
         bulk_tiers_json, formula_expression, attribute_groups_json, consumables_json,
         is_favorite, is_archived, is_demo, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     `).run(
       newId,
       s.sku,
+      s.barcode || '',
       s.name,
       s.categoryId,
       s.description,

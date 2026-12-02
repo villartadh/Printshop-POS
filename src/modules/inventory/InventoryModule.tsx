@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, BellRing, Plus, RefreshCw, ScanBarcode, Search, Trash2, Truck, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, BellRing, MoreHorizontal, Plus, RefreshCw, ScanBarcode, Search, Trash2, Truck, Upload, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import {
@@ -101,9 +101,29 @@ export const InventoryModule: React.FC = () => {
   const [labelPrintTargets, setLabelPrintTargets] = useState<InventoryItem[] | null>(null);
   const [supplierCsvOpen, setSupplierCsvOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const [prefillBarcode, setPrefillBarcode] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [moreMenuOpen]);
 
   // Stock adjustment form
   const [movementType, setMovementType] = useState<StockMovementType>('purchase');
@@ -338,68 +358,105 @@ export const InventoryModule: React.FC = () => {
             Inventory Management
           </h2>
           <p className="text-xs text-[var(--pos-text-muted)] mt-0.5">
-            Monitor live stock counts, reorder thresholds, supplier records, and usage movements
+            Track stock counts, reorder levels, and supply movements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button
-            variant="outline"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            disabled={loadingInventory}
-            onClick={() => void loadInventory()}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingInventory ? 'animate-spin' : ''}`} />
-            {loadingInventory ? 'Refreshing...' : 'Refresh'}
-          </Button>
-          {canEditCatalog && (
+          <div className="relative" ref={moreMenuRef}>
             <Button
               variant="outline"
               size="sm"
+              aria-expanded={moreMenuOpen}
+              aria-label="More inventory actions"
               className="whitespace-nowrap shrink-0"
-              onClick={() => setScannerOpen(true)}
+              onClick={() => setMoreMenuOpen((v) => !v)}
             >
-              <ScanBarcode className="w-3.5 h-3.5" />
-              Scan &amp; Receive
-            </Button>
-          )}
-          {canConfigureAlerts && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="whitespace-nowrap shrink-0"
-              onClick={openAlertSettingsModal}
-            >
-              <BellRing className="w-3.5 h-3.5" />
-              Off-Hours Alerts
-              {activeCriticalSystemAlerts.length > 0 && (
-                <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded bg-[var(--pos-error)] text-white leading-none">
+              <MoreHorizontal className="w-4 h-4" />
+              <span className="hidden sm:inline">More</span>
+              {canConfigureAlerts && activeCriticalSystemAlerts.length > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded bg-[var(--pos-error)] text-white leading-none">
                   {activeCriticalSystemAlerts.length}
                 </span>
               )}
             </Button>
-          )}
-          {canEditCatalog && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="whitespace-nowrap shrink-0"
-              onClick={() => setActiveModule('suppliers')}
-            >
-              <Truck className="w-3.5 h-3.5" />
-              Suppliers
-            </Button>
-          )}
+
+            {moreMenuOpen && (
+              <div
+                style={{ borderRadius: 'var(--pos-radius)' }}
+                className="absolute right-0 mt-1.5 w-56 bg-[var(--pos-surface)] border border-[var(--pos-border)] shadow-lg p-1.5 z-30 space-y-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  disabled={loadingInventory}
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    void loadInventory();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-left text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[var(--pos-text-muted)] ${loadingInventory ? 'animate-spin' : ''}`} />
+                  <span>{loadingInventory ? 'Refreshing...' : 'Refresh Stock'}</span>
+                </button>
+                {canConfigureAlerts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      openAlertSettingsModal();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-md flex items-center justify-between gap-2 text-left text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <BellRing className="w-3.5 h-3.5 text-[var(--pos-text-muted)]" />
+                      <span>Off-Hours Alerts</span>
+                    </span>
+                    {activeCriticalSystemAlerts.length > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded bg-[var(--pos-error)] text-white leading-none">
+                        {activeCriticalSystemAlerts.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {canEditCatalog && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setActiveModule('suppliers');
+                      }}
+                      className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-left text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Truck className="w-3.5 h-3.5 text-[var(--pos-text-muted)]" />
+                      <span>Open Suppliers</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setSupplierCsvOpen(true);
+                      }}
+                      className="w-full px-2.5 py-2 rounded-md flex items-center gap-2 text-left text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[var(--pos-text-muted)]" />
+                      <span>Import Suppliers CSV</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
           {canEditCatalog && (
             <>
               <Button
                 variant="outline"
                 size="sm"
                 className="whitespace-nowrap shrink-0"
-                onClick={() => setSupplierCsvOpen(true)}
+                onClick={() => setScannerOpen(true)}
               >
-                <Upload className="w-3.5 h-3.5" />
-                Import Suppliers CSV
+                <ScanBarcode className="w-3.5 h-3.5" />
+                Scan &amp; Receive
               </Button>
               <Button size="sm" className="whitespace-nowrap shrink-0" onClick={openNewItemModal}>
                 <Plus className="w-4 h-4" />

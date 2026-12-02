@@ -64,6 +64,7 @@ interface ServiceEditorModalProps {
 interface DraftState {
   name: string;
   sku: string;
+  barcode: string;
   categoryId: string;
   description: string;
   iconName: string;
@@ -93,6 +94,7 @@ function buildEmptyDraft(
   return {
     name: '',
     sku: generateUniqueServiceSku('SRV-NEW-01', services),
+    barcode: '',
     categoryId: categories[0]?.id || '',
     description: '',
     iconName: 'Printer',
@@ -122,6 +124,7 @@ function draftFromServiceData(
   return {
     name: data.name,
     sku: data.sku,
+    barcode: data.barcode || '',
     categoryId: data.categoryId,
     description: data.description || '',
     iconName: data.iconName || 'Printer',
@@ -222,6 +225,7 @@ export const ServiceEditorModal: React.FC<ServiceEditorModalProps> = ({
     () => ({
       id: editingService?.id || 'draft-preview',
       sku: draft.sku || 'DRAFT',
+      barcode: draft.barcode || '',
       name: draft.name || 'Untitled Service',
       categoryId: draft.categoryId || categories[0]?.id || '',
       description: draft.description,
@@ -442,6 +446,7 @@ export const ServiceEditorModal: React.FC<ServiceEditorModalProps> = ({
       ...(editingService ? { id: editingService.id } : {}),
       name: draft.name,
       sku: draft.sku,
+      barcode: draft.barcode,
       categoryId: draft.categoryId,
       description: draft.description,
       iconName: draft.iconName,
@@ -615,7 +620,7 @@ export const ServiceEditorModal: React.FC<ServiceEditorModalProps> = ({
               />
               <div className="flex items-end gap-2">
                 <Input
-                  label="SKU / Barcode"
+                  label="SKU"
                   value={draft.sku}
                   onChange={(e) => setDraft({ ...draft, sku: e.target.value.toUpperCase() })}
                   required
@@ -642,6 +647,14 @@ export const ServiceEditorModal: React.FC<ServiceEditorModalProps> = ({
                 </Button>
               </div>
             </div>
+
+            <Input
+              label="Product Barcode (EAN / UPC / Code 128)"
+              placeholder="Optional retail or shelf barcode (e.g. 480100200101)"
+              className="font-mono-num"
+              value={draft.barcode}
+              onChange={(e) => setDraft({ ...draft, barcode: e.target.value })}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Select

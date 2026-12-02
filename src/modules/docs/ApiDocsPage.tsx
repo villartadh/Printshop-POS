@@ -1,15 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
+  FileCode2,
+  ListFilter,
   Lock,
   Play,
   RefreshCw,
   Search,
   ShieldCheck,
+  Table2,
   Unlock,
 } from 'lucide-react';
 import { apiRequest, getMemoryToken } from '../../services/apiClient.ts';
@@ -17,6 +22,7 @@ import type {
   ApiDocsResponse,
   ApiEndpointDoc,
   ApiFieldDoc,
+  ApiJsonSchema,
   HttpMethod,
 } from '../../shared/apiDocsTypes.ts';
 import { Button, Input } from '../../components/ui/Primitives.tsx';
@@ -50,6 +56,48 @@ function formatJson(value: unknown): string {
   } catch {
     return String(value ?? '');
   }
+}
+
+function deriveJsonSchema(requestBody?: ApiEndpointDoc['requestBody']): ApiJsonSchema | null {
+  if (!requestBody) return null;
+  if (requestBody.jsonSchema) return requestBody.jsonSchema;
+
+  const required: string[] = [];
+  const properties: ApiJsonSchema['properties'] = {};
+  const exampleObj =
+    requestBody.example &&
+    typeof requestBody.example === 'object' &&
+    !Array.isArray(requestBody.example)
+      ? (requestBody.example as Record<string, unknown>)
+      : undefined;
+
+  for (const field of requestBody.fields) {
+    if (field.required) required.push(field.name);
+    const lower = field.type.toLowerCase();
+    const schemaType =
+      lower.includes('[]') || lower.startsWith('array')
+        ? 'array'
+        : lower.includes('number')
+          ? 'number'
+          : lower.includes('boolean')
+            ? 'boolean'
+            : lower.includes('string') || lower.includes('role') || lower.includes('method')
+              ? 'string'
+              : lower === 'unknown'
+                ? 'any'
+                : 'object';
+    properties[field.name] = {
+      type: schemaType,
+      ...(field.description ? { description: field.description } : {}),
+      ...(exampleObj && field.name in exampleObj ? { example: exampleObj[field.name] } : {}),
+    };
+  }
+
+  return {
+    type: 'object',
+    required,
+    properties,
+  };
 }
 
 function buildCurlSnippet(ep: ApiEndpointDoc, resolvedPath: string, bodyText: string): string {
@@ -156,8 +204,12 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
 
   const [activeRespIndex, setActiveRespIndex] = useState(0);
   const [snippetTab, setSnippetTab] = useState<'curl' | 'fetch'>('curl');
+  const [bodyPreviewTab, setBodyPreviewTab] = useState<'example' | 'schema'>('example');
+  const [viewMode, setViewMode] = useState<'all' | 'table' | 'explorer'>('all');
+  const [expandedSchemaIds, setExpandedSchemaIds] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(true);
+  const inspectorRef = useRef<HTMLElement | null>(null);
 
   // Live endpoint tester state
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
@@ -479,10 +531,54 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
             <option value="PUBLIC">Public (No Token)</option>
             <option value="PROTECTED">Protected (Bearer Auth)</option>
           </select>
+
+          <div
+            role="group"
+            aria-label="Documentation layout view"
+            className="flex items-center gap-1 p-1 rounded-lg bg-[var(--pos-bg)] border border-[var(--pos-border)]"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('all')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                viewMode === 'all'
+                  ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                  : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5" />
+              <span>Combined</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                viewMode === 'table'
+                  ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                  : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              <span>Routes Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('explorer')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                viewMode === 'explorer'
+                  ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                  : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+              }`}
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+              <span>Explorer</span>
+            </button>
+          </div>
         </div>
 
         {/* Main Split Workspace: Endpoint Explorer + Endpoint Inspector */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {viewMode !== 'table' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Left Rail: Grouped Endpoint List */}
           <aside
             aria-label="Endpoint directory"
@@ -545,7 +641,10 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
           </aside>
 
           {/* Right Panel: Selected Endpoint Payload & Live Tester */}
-          <section className="lg:col-span-8 xl:col-span-8 border border-[var(--pos-border)] rounded-lg bg-[var(--pos-surface)] overflow-hidden">
+          <section
+            ref={inspectorRef}
+            className="lg:col-span-8 xl:col-span-8 border border-[var(--pos-border)] rounded-lg bg-[var(--pos-surface)] overflow-hidden"
+          >
             {!activeEndpoint ? (
               <div className="p-8 text-center text-sm text-[var(--pos-text-muted)]">
                 Select an endpoint on the left to inspect its request and response payloads.
@@ -608,7 +707,10 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
                           : 'Roles: None'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono-num">{activeEndpoint.sourceFile}</span>
+                    <span className="font-mono-num">
+                      {activeEndpoint.sourceFile}
+                      {activeEndpoint.sourceLine ? `:${activeEndpoint.sourceLine}` : ''}
+                    </span>
                   </div>
                 </div>
 
@@ -639,30 +741,65 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
                         fields={activeEndpoint.requestBody.fields}
                       />
                       <div className="border border-[var(--pos-border)] rounded-lg overflow-hidden">
-                        <div className="px-3 py-2 bg-[var(--pos-bg)]/60 border-b border-[var(--pos-border)] flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[var(--pos-text)]">
-                            Expected Request Example
-                          </span>
+                        <div className="px-3 py-2 bg-[var(--pos-bg)]/60 border-b border-[var(--pos-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--pos-surface)] border border-[var(--pos-border)]">
+                            <button
+                              type="button"
+                              onClick={() => setBodyPreviewTab('example')}
+                              className={`px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                                bodyPreviewTab === 'example'
+                                  ? 'bg-[var(--pos-bg)] text-[var(--pos-text)]'
+                                  : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                              }`}
+                            >
+                              Expected Request Example
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBodyPreviewTab('schema')}
+                              className={`px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                                bodyPreviewTab === 'schema'
+                                  ? 'bg-[var(--pos-bg)] text-[var(--pos-text)]'
+                                  : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                              }`}
+                            >
+                              JSON Schema Object
+                            </button>
+                          </div>
                           <button
                             type="button"
                             onClick={() =>
                               void copyText(
                                 'req-json',
-                                formatJson(activeEndpoint.requestBody?.example),
+                                formatJson(
+                                  bodyPreviewTab === 'schema'
+                                    ? deriveJsonSchema(activeEndpoint.requestBody)
+                                    : activeEndpoint.requestBody?.example,
+                                ),
                               )
                             }
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--pos-primary)] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--pos-primary)] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                           >
                             {copiedKey === 'req-json' ? (
                               <Check className="w-3.5 h-3.5" />
                             ) : (
                               <Copy className="w-3.5 h-3.5" />
                             )}
-                            <span>{copiedKey === 'req-json' ? 'Copied' : 'Copy JSON'}</span>
+                            <span>
+                              {copiedKey === 'req-json'
+                                ? 'Copied'
+                                : bodyPreviewTab === 'schema'
+                                  ? 'Copy Schema'
+                                  : 'Copy JSON'}
+                            </span>
                           </button>
                         </div>
                         <pre className="p-3.5 text-xs font-mono-num text-[var(--pos-text)] bg-[var(--pos-bg)]/30 overflow-x-auto leading-relaxed">
-                          {formatJson(activeEndpoint.requestBody.example)}
+                          {formatJson(
+                            bodyPreviewTab === 'schema'
+                              ? deriveJsonSchema(activeEndpoint.requestBody)
+                              : activeEndpoint.requestBody.example,
+                          )}
                         </pre>
                       </div>
                     </div>
@@ -892,6 +1029,195 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
             )}
           </section>
         </div>
+        )}
+
+        {/* Parsed Route Directory & Expected JSON Body Schemas */}
+        {viewMode !== 'explorer' && (
+          <section
+            aria-label="Available API routes parsed from src/server/routes.ts"
+            className="border border-[var(--pos-border)] rounded-lg bg-[var(--pos-surface)] overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[var(--pos-border)] flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[var(--pos-text)]">
+                  Available API Routes & Expected JSON Body Schemas
+                </h2>
+                <p className="text-xs text-[var(--pos-text-muted)] font-mono-num mt-0.5">
+                  Parsed from {docs.sourceEntry}
+                  {docs.parsedFiles && docs.parsedFiles.length > 0
+                    ? ` (${docs.parsedFiles.length} route module files)`
+                    : ''}
+                  {' · '}
+                  {filteredEndpoints.length} matching routes
+                </p>
+              </div>
+              <span className="text-xs text-[var(--pos-text-muted)] font-mono-num">
+                Method · Path · JSON Body Schema
+              </span>
+            </div>
+
+            {filteredEndpoints.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[var(--pos-text-muted)]">
+                No routes matched your current filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--pos-border)] bg-[var(--pos-bg)]/60 text-[var(--pos-text-muted)]">
+                      <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Method</th>
+                      <th className="py-2.5 px-3.5 font-semibold whitespace-nowrap">Path & Source</th>
+                      <th className="py-2.5 px-3.5 font-semibold">Expected JSON Body Schema</th>
+                      <th className="py-2.5 px-3.5 font-semibold text-right whitespace-nowrap">
+                        Inspector
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--pos-border)]">
+                    {filteredEndpoints.map((ep) => {
+                      const schema = deriveJsonSchema(ep.requestBody);
+                      const isExpanded = Boolean(expandedSchemaIds[ep.id]);
+                      const isSelected = activeEndpoint?.id === ep.id;
+
+                      return (
+                        <tr
+                          key={`route-row-${ep.id}`}
+                          className={`align-top transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--pos-primary)]/5'
+                              : 'hover:bg-[var(--pos-bg)]/40'
+                          }`}
+                        >
+                          <td className="py-3 px-3.5 whitespace-nowrap">
+                            <span
+                              className={`inline-block font-mono-num text-[11px] font-bold px-2 py-0.5 rounded border text-center w-16 ${METHOD_STYLE[ep.method]}`}
+                            >
+                              {ep.method}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-3.5 min-w-[230px]">
+                            <code className="font-mono-num font-semibold text-[var(--pos-text)] break-all">
+                              {ep.fullPath}
+                            </code>
+                            <div className="text-[11px] text-[var(--pos-text-muted)] mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>{ep.group}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-num">
+                                {ep.sourceFile}
+                                {ep.sourceLine ? `:${ep.sourceLine}` : ''}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>{ep.authRequired ? 'Bearer Auth' : 'Public'}</span>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3.5 min-w-[320px]">
+                            {ep.requestBody && schema ? (
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-[11px]">
+                                  {ep.requestBody.fields.map((f) => (
+                                    <span
+                                      key={`${ep.id}-schema-field-${f.name}`}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--pos-border)] bg-[var(--pos-bg)]/50 text-[var(--pos-text)]"
+                                    >
+                                      <span className="font-semibold">{f.name}</span>
+                                      <span className="text-[var(--pos-text-muted)]">:</span>
+                                      <span className="text-[var(--pos-primary)]">{f.type}</span>
+                                      {f.required && (
+                                        <span className="text-[#DC2626] font-bold" title="Required field">
+                                          *
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedSchemaIds((prev) => ({
+                                        ...prev,
+                                        [ep.id]: !prev[ep.id],
+                                      }))
+                                    }
+                                    className="inline-flex items-center gap-1 font-medium text-[var(--pos-primary)] hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <ChevronRight className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isExpanded ? 'Hide JSON Schema' : 'View JSON Schema'}</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void copyText(`schema-${ep.id}`, formatJson(schema))
+                                    }
+                                    className="inline-flex items-center gap-1 text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    {copiedKey === `schema-${ep.id}` ? (
+                                      <Check className="w-3 h-3 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    <span>
+                                      {copiedKey === `schema-${ep.id}`
+                                        ? 'Schema Copied'
+                                        : 'Copy JSON Schema'}
+                                    </span>
+                                  </button>
+                                </div>
+
+                                {isExpanded && (
+                                  <pre className="p-2.5 rounded border border-[var(--pos-border)] bg-[var(--pos-bg)]/40 text-[11px] font-mono-num text-[var(--pos-text)] overflow-x-auto leading-relaxed">
+                                    {formatJson(schema)}
+                                  </pre>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-[var(--pos-text-muted)]">
+                                {ep.queryParams?.length
+                                  ? `No JSON body · Query: ${ep.queryParams.map((q) => q.name).join(', ')}`
+                                  : ep.pathParams?.length
+                                    ? `No JSON body · Path: ${ep.pathParams.map((p) => `:${p.name}`).join(', ')}`
+                                    : 'No JSON request body'}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                            <Button
+                              variant={isSelected ? 'primary' : 'secondary'}
+                              size="sm"
+                              onClick={() => {
+                                setSelectedId(ep.id);
+                                if (viewMode === 'table') {
+                                  setViewMode('all');
+                                }
+                                window.setTimeout(() => {
+                                  inspectorRef.current?.scrollIntoView?.({
+                                    behavior: 'smooth',
+                                    block: 'start',
+                                  });
+                                }, 40);
+                              }}
+                            >
+                              <span>Inspect</span>
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

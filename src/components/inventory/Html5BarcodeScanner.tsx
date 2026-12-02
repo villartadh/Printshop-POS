@@ -6,11 +6,19 @@ import {
   QrCode,
   RefreshCw,
   ScanBarcode,
+  ShieldAlert,
+  ShieldCheck,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import {
+  queryCameraPermission,
+  requestCameraAccess,
+  subscribeCameraPermission,
+  type CameraPermissionState,
+} from '../../services/hardwareService.ts';
 import { Button, Select, StatusIndicator } from '../ui/Primitives.tsx';
 
 export const SUPPORTED_BARCODE_FORMATS: Html5QrcodeSupportedFormats[] = [
@@ -103,6 +111,8 @@ export const Html5BarcodeScanner: React.FC<Html5BarcodeScannerProps> = ({
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
   const [cameraStatus, setCameraStatus] = useState<'idle' | 'starting' | 'active' | 'error'>('idle');
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [permissionState, setPermissionState] = useState<CameraPermissionState>('prompt');
+  const [requestingPermission, setRequestingPermission] = useState(false);
   const [scanningFile, setScanningFile] = useState(false);
 
   useEffect(() => {
@@ -115,6 +125,35 @@ export const Html5BarcodeScanner: React.FC<Html5BarcodeScannerProps> = ({
       isMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    let cleanup = () => {};
+    let cancelled = false;
+
+    void queryCameraPermission().then((state) => {
+      if (!cancelled && isMountedRef.current) {
+        setPermissionState(state);
+      }
+    });
+
+    void subscribeCameraPermission((nextState) => {
+      if (!cancelled && isMountedRef.current) {
+        setPermissionState(nextState);
+      }
+    }).then((unsub) => {
+      if (cancelled) {
+        unsub();
+      } else {
+        cleanup = unsub;
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
+  }, [active]);
 
   const stopCamera = useCallback(async () => {
     const instance = scannerRef.current;
@@ -232,14 +271,19 @@ export const Html5BarcodeScanner: React.FC<Html5BarcodeScannerProps> = ({
 
         if (isMountedRef.current) {
           setCameraStatus('active');
+          setPermissionState('granted');
         }
       } catch (err) {
         if (!isMountedRef.current) return;
         const msg = err instanceof Error ? err.message : 'Unable to start device camera.';
+        const isDenied = /Permission|NotAllowed|denied/i.test(msg);
+        if (isDenied) {
+          setPermissionState('denied');
+        }
         setCameraStatus('error');
         setCameraError(
-          /Permission|NotAllowed|denied/i.test(msg)
-            ? 'Camera permission was denied. Allow camera access in your browser or use Image Upload / Manual Barcode Input.'
+          isDenied
+            ? 'Camera permission was denied. Allow camera access in your browser site settings or use Image Upload / Manual Barcode Input.'
             : /NotFound|Requested device not found/i.test(msg)
               ? 'No camera device detected. You can upload a barcode photo or enter a code directly.'
               : msg,
@@ -248,6 +292,34 @@ export const Html5BarcodeScanner: React.FC<Html5BarcodeScannerProps> = ({
     },
     [active, compact, selectedCameraId, stopCamera, ensureScannerInstance, emitScan],
   );
+
+  const handleRequestCameraPermission = useCallback(async () => {
+    setRequestingPermission(true);
+    setCameraError(null);
+    try {
+      const result = await requestCameraAccess();
+      if (!isMountedRef.current) return;
+      setPermissionState(result.state);
+      if (result.devices.length > 0) {
+        setCameras(result.devices);
+        const rearCam = result.devices.find((c) => /(back|rear|environment)/i.test(c.label));
+        const chosen = (rearCam ?? result.devices[0]).id;
+        setSelectedCameraId(chosen);
+        if (result.granted) {
+          await startCamera(chosen);
+          return;
+        }
+      }
+      if (result.granted) {
+        await startCamera();
+      } else if (result.error) {
+        setCameraStatus('error');
+        setCameraError(result.error);
+      }
+    } finally {
+      if (isMountedRef.current) setRequestingPermission(false);
+    }
+  }, [startCamera]);
 
   useEffect(() => {
     if (!active) {
@@ -407,31 +479,76 @@ export const Html5BarcodeScanner: React.FC<Html5BarcodeScannerProps> = ({
         />
 
         {cameraStatus !== 'active' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 bg-slate-950/90 text-slate-200 space-y-2">
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-4 bg-slate-950/90 text-slate-200 space-y-2.5">
             <QrCode className="w-7 h-7 text-slate-400" />
             <div className="text-xs font-semibold">
               {cameraStatus === 'starting'
                 ? 'Initializing device camera...'
-                : cameraStatus === 'error'
-                  ? 'Camera Unavailable'
-                  : 'Camera Stopped'}
+                : permissionState === 'denied'
+                  ? 'Camera Permission Blocked'
+                  : cameraStatus === 'error'
+                    ? 'Camera Unavailable'
+                    : 'Camera Stopped'}
             </div>
             <p className="text-[11px] text-slate-400 max-w-xs leading-relaxed">
               {cameraError ||
-                'Point your camera at a product barcode (EAN-13 / UPC-A / Code 128) or QR label to capture it automatically.'}
+                (permissionState === 'denied'
+                  ? 'Camera permission is blocked in browser settings. Enable Camera permission for this site, then tap Retry Camera.'
+                  : 'Point your camera at a product barcode (EAN-13 / UPC-A / Code 128) or QR label to capture it automatically.')}
             </p>
             {cameraStatus !== 'starting' && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => void startCamera()}
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {cameraStatus === 'error' ? 'Retry Camera' : 'Resume Camera'}
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {(permissionState === 'prompt' || permissionState === 'denied') &&
+                  typeof navigator !== 'undefined' &&
+                  Boolean(navigator.mediaDevices?.getUserMedia) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      loading={requestingPermission}
+                      onClick={() => void handleRequestCameraPermission()}
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      Allow Camera Access
+                    </Button>
+                  )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void startCamera()}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {cameraStatus === 'error' ? 'Retry Camera' : 'Resume Camera'}
+                </Button>
+              </div>
             )}
           </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--pos-text-muted)]">
+        <span className="inline-flex items-center gap-1.5">
+          {permissionState === 'granted' ? (
+            <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A]" />
+          ) : (
+            <ShieldAlert
+              className={`w-3.5 h-3.5 ${
+                permissionState === 'denied' ? 'text-[#DC2626]' : 'text-[#D97706]'
+              }`}
+            />
+          )}
+          <span>
+            {permissionState === 'granted'
+              ? 'Camera hardware permission granted'
+              : permissionState === 'denied'
+                ? 'Camera permission blocked — allow in browser settings'
+                : permissionState === 'unsupported'
+                  ? 'Camera hardware unavailable in this browser'
+                  : 'Camera permission prompt ready'}
+          </span>
+        </span>
+        {cameras.length > 0 && (
+          <span className="font-mono-num">{cameras.length} camera(s) detected</span>
         )}
       </div>
 

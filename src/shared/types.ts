@@ -250,6 +250,7 @@ export interface ServiceCategory {
 export interface PrintService {
   id: string;
   sku: string;
+  barcode?: string;
   name: string;
   categoryId: string;
   categoryName?: string;

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,12 +6,15 @@ import {
   Database,
   RefreshCw,
   Trash2,
+  Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import type { OfflineMutation } from '../../shared/types.ts';
 import { Button, StatusIndicator } from '../ui/Primitives.tsx';
+
+export type PwaSyncVisualState = 'online' | 'offline' | 'syncing' | 'pending' | 'error';
 
 const MUTATION_LABELS: Record<OfflineMutation['type'], string> = {
   CREATE_TRANSACTION: 'POS Sale Checkout',
@@ -29,6 +32,18 @@ function formatShortTime(iso: string | null): string {
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+function getPwaRuntimeLabel(): string {
+  if (typeof window === 'undefined') return 'Browser Storage';
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+  if (isStandalone) return 'Installed PWA · Service Worker';
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    return navigator.serviceWorker.controller ? 'PWA Service Worker Active' : 'PWA Ready · IndexedDB';
+  }
+  return 'Browser IndexedDB Cache';
 }
 
 export const SyncStatusIndicator: React.FC = () => {
@@ -52,15 +67,32 @@ export const SyncStatusIndicator: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const lastAnnouncedSyncRef = useRef<string | null>(null);
 
-  const pendingCount = outbox.filter(
+  const pwaRuntimeLabel = useMemo(() => getPwaRuntimeLabel(), []);
+
+  const outboxPendingCount = outbox.filter(
     (m) => m.status === 'pending' || m.status === 'syncing',
   ).length;
-  const conflictCount = outbox.filter(
+  const outboxConflictCount = outbox.filter(
     (m) => m.status === 'conflict' || m.status === 'failed',
   ).length;
+
+  const pendingCount = Math.max(outboxPendingCount, offlineDbStatus.pendingCount);
+  const conflictCount = Math.max(outboxConflictCount, offlineDbStatus.conflictCount);
+  const totalQueuedCount = Math.max(outbox.length, offlineDbStatus.outboxCount);
+
   const hasDbError =
     offlineDbStatus.availability === 'unavailable' && Boolean(offlineDbStatus.errorMessage);
   const hasIssue = conflictCount > 0 || Boolean(syncError) || hasDbError;
+
+  const pwaSyncState: PwaSyncVisualState = isSyncing
+    ? 'syncing'
+    : !isOnline
+      ? 'offline'
+      : hasIssue
+        ? 'error'
+        : pendingCount > 0
+          ? 'pending'
+          : 'online';
 
   // Show an anchored header confirmation notice whenever pending local changes finish syncing
   useEffect(() => {
@@ -112,33 +144,30 @@ export const SyncStatusIndicator: React.FC = () => {
   // Determine header button tone & concise label
   let buttonClasses =
     'border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800';
-  let labelText = 'Synced';
-  let IconEl: React.ReactNode = (
-    <Database
-      className={`w-3.5 h-3.5 shrink-0 ${
-        offlineDbStatus.availability === 'ready'
-          ? 'text-[var(--pos-success)]'
-          : 'text-[var(--pos-warning)]'
-      }`}
-    />
-  );
+  let labelText = 'Online · Synced';
+  let IconEl: React.ReactNode =
+    offlineDbStatus.availability === 'ready' ? (
+      <Wifi className="w-3.5 h-3.5 shrink-0 text-[var(--pos-success)]" />
+    ) : (
+      <Database className="w-3.5 h-3.5 shrink-0 text-[var(--pos-warning)]" />
+    );
 
-  if (isSyncing) {
+  if (pwaSyncState === 'syncing') {
     buttonClasses =
       'border-[var(--pos-primary)]/40 bg-[var(--pos-primary)]/10 text-[var(--pos-primary)]';
-    labelText = outbox.length > 0 ? `Syncing (${outbox.length})` : 'Syncing…';
+    labelText = totalQueuedCount > 0 ? `Syncing (${totalQueuedCount})` : 'Syncing…';
     IconEl = <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />;
-  } else if (!isOnline) {
+  } else if (pwaSyncState === 'offline') {
     buttonClasses = 'border-[#D97706]/35 bg-[#D97706]/10 text-[#D97706]';
-    labelText = outbox.length > 0 ? `Offline (${outbox.length})` : 'Offline';
+    labelText = totalQueuedCount > 0 ? `Offline (${totalQueuedCount})` : 'Offline';
     IconEl = <WifiOff className="w-3.5 h-3.5 shrink-0" />;
-  } else if (hasIssue) {
+  } else if (pwaSyncState === 'error') {
     buttonClasses =
       'border-[var(--pos-error)]/40 bg-[var(--pos-error)]/10 text-[var(--pos-error)]';
     labelText =
       conflictCount > 0 ? `Sync Issue (${conflictCount})` : hasDbError ? 'DB Error' : 'Sync Issue';
     IconEl = <AlertTriangle className="w-3.5 h-3.5 shrink-0" />;
-  } else if (pendingCount > 0) {
+  } else if (pwaSyncState === 'pending') {
     buttonClasses =
       'border-[var(--pos-primary)]/40 bg-[var(--pos-primary)]/12 text-[var(--pos-primary)]';
     labelText = `Pending (${pendingCount})`;
@@ -146,7 +175,7 @@ export const SyncStatusIndicator: React.FC = () => {
   } else if (bannerVisible && lastSyncEvent) {
     buttonClasses =
       'border-[var(--pos-success)]/40 bg-[var(--pos-success)]/12 text-[var(--pos-success)]';
-    labelText = `Synced +${lastSyncEvent.count}`;
+    labelText = `Online · Synced +${lastSyncEvent.count}`;
     IconEl = <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />;
   }
 
@@ -164,14 +193,14 @@ export const SyncStatusIndicator: React.FC = () => {
         : 'Unavailable';
 
   const ariaSummary = !isOnline
-    ? `Offline mode, ${outbox.length} pending changes, offline database ${dbStatusLabel}`
+    ? `Offline mode, ${totalQueuedCount} pending changes, offline database ${dbStatusLabel}`
     : isSyncing
-      ? `Synchronizing ${outbox.length} local changes with server`
+      ? `Synchronizing ${totalQueuedCount} local changes with server`
       : hasIssue
         ? `Sync status requires attention, ${conflictCount} conflicts`
         : pendingCount > 0
           ? `${pendingCount} local changes pending sync`
-          : `All changes synced, offline database ${dbStatusLabel}`;
+          : `Online and synced, offline database ${dbStatusLabel}`;
 
   return (
     <div className="relative shrink-0" ref={containerRef}>
@@ -181,14 +210,15 @@ export const SyncStatusIndicator: React.FC = () => {
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={`Offline database and sync status: ${ariaSummary}`}
-        title={`Sync & Offline Database Monitor (${dbStatusLabel})`}
+        title={`PWA Sync & IndexedDB Monitor (${dbStatusLabel})`}
         data-db-status={offlineDbStatus.availability}
+        data-sync-state={pwaSyncState}
         className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${buttonClasses}`}
       >
         {IconEl}
         <span className="hidden sm:inline font-mono-num">{labelText}</span>
-        {outbox.length > 0 && (
-          <span className="sm:hidden font-mono-num font-semibold">{outbox.length}</span>
+        {totalQueuedCount > 0 && (
+          <span className="sm:hidden font-mono-num font-semibold">{totalQueuedCount}</span>
         )}
       </button>
 
@@ -249,7 +279,7 @@ export const SyncStatusIndicator: React.FC = () => {
           <div className="px-4 py-3 border-b border-[var(--pos-border)] flex items-center justify-between gap-2 shrink-0">
             <div>
               <h2 className="text-sm font-semibold text-[var(--pos-text)]">
-                Offline Database &amp; Sync
+                PWA Sync &amp; Offline Database
               </h2>
               <p className="text-[11px] text-[var(--pos-text-muted)] font-mono-num">
                 {offlineDbStatus.dbName}
@@ -305,6 +335,12 @@ export const SyncStatusIndicator: React.FC = () => {
 
             {/* Offline DB Telemetry Rows */}
             <div className="px-4 py-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[var(--pos-text-muted)]">PWA Mode</span>
+                <span className="font-mono-num text-[var(--pos-text)] font-medium">
+                  {pwaRuntimeLabel}
+                </span>
+              </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[var(--pos-text-muted)]">Offline DB Engine</span>
                 <StatusIndicator tone={dbStatusTone} label={dbStatusLabel} />

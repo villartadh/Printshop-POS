@@ -1,4 +1,4 @@
-import type { Customer, PrintService } from './types.ts';
+import type { Customer, InventoryItem, PrintService } from './types.ts';
 
 export const LOYALTY_QR_PREFIX = 'PRINTSHOP-LOYALTY:';
 
@@ -281,6 +281,7 @@ export function matchCustomerFromQrScan(
 export function matchServiceFromScan(
   rawText: string,
   services: PrintService[],
+  inventory?: InventoryItem[],
 ): PrintService | null {
   const trimmed = (rawText || '').trim();
   if (!trimmed || !Array.isArray(services) || services.length === 0) return null;
@@ -291,28 +292,61 @@ export function matchServiceFromScan(
       const parsed: unknown = JSON.parse(trimmed);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const rec = parsed as Record<string, unknown>;
+        pushUnique(candidates, rec.barcode);
         pushUnique(candidates, rec.sku);
         pushUnique(candidates, rec.serviceId);
         pushUnique(candidates, rec.code);
-        pushUnique(candidates, rec.barcode);
       }
     } catch {
       // Ignore malformed JSON
     }
   }
 
-  const prefixMatch = trimmed.match(/^(?:sku|service|code)\s*[:=]\s*(.+)$/i);
+  const prefixMatch = trimmed.match(/^(?:barcode|sku|service|code)\s*[:=]\s*(.+)$/i);
   if (prefixMatch && prefixMatch[1]) {
     pushUnique(candidates, prefixMatch[1]);
   }
   pushUnique(candidates, trimmed);
 
   const activeServices = services.filter((s) => s && !s.isArchived);
-  for (const target of candidates.map((c) => c.toLowerCase())) {
+  const lowerTargets = candidates.map((c) => c.toLowerCase());
+
+  for (const target of lowerTargets) {
+    const byBarcode = activeServices.find(
+      (s) => (s.barcode || '').trim().toLowerCase() === target,
+    );
+    if (byBarcode) return byBarcode;
     const bySku = activeServices.find((s) => (s.sku || '').trim().toLowerCase() === target);
     if (bySku) return bySku;
     const byId = activeServices.find((s) => (s.id || '').trim().toLowerCase() === target);
     if (byId) return byId;
+  }
+
+  if (Array.isArray(inventory) && inventory.length > 0) {
+    const matchedInv =
+      inventory.find(
+        (item) =>
+          item.itemType === 'finished_product' &&
+          lowerTargets.some(
+            (target) =>
+              (item.barcode || '').trim().toLowerCase() === target ||
+              (item.sku || '').trim().toLowerCase() === target,
+          ),
+      ) ||
+      inventory.find((item) =>
+        lowerTargets.some(
+          (target) =>
+            (item.barcode || '').trim().toLowerCase() === target ||
+            (item.sku || '').trim().toLowerCase() === target,
+        ),
+      );
+
+    if (matchedInv) {
+      const linkedService = activeServices.find((s) =>
+        (s.consumables || []).some((c) => c.inventoryItemId === matchedInv.id),
+      );
+      if (linkedService) return linkedService;
+    }
   }
 
   return null;

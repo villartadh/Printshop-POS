@@ -18,6 +18,19 @@ export interface ApiResponseDoc {
   example: unknown;
 }
 
+export interface ApiJsonSchemaProperty {
+  type: string;
+  description?: string;
+  required?: boolean;
+  example?: unknown;
+}
+
+export interface ApiJsonSchema {
+  type: 'object';
+  required: string[];
+  properties: Record<string, ApiJsonSchemaProperty>;
+}
+
 export interface ApiEndpointDoc {
   id: string;
   method: HttpMethod;
@@ -25,16 +38,20 @@ export interface ApiEndpointDoc {
   fullPath: string;
   group: string;
   sourceFile: string;
+  sourceLine?: number;
+  parsedFromRoutesTs?: boolean;
   summary: string;
   description: string;
   authRequired: boolean;
   roles: UserRole[];
+  permission?: string;
   pathParams?: ApiFieldDoc[];
   queryParams?: ApiFieldDoc[];
   requestBody?: {
     contentType: string;
     fields: ApiFieldDoc[];
     example: unknown;
+    jsonSchema?: ApiJsonSchema;
   };
   responses: ApiResponseDoc[];
   documented: boolean;
@@ -45,6 +62,8 @@ export interface ApiDocsResponse {
   version: string;
   basePath: string;
   sourceEntry: string;
+  parsedFiles?: string[];
+  parsedRouteCount?: number;
   generatedAt: string;
   totalEndpoints: number;
   documentedCount: number;

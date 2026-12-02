@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Camera,
+  Calculator,
   Eye,
   FileText,
   Grid,
@@ -11,6 +11,7 @@ import {
   Printer,
   QrCode,
   RotateCcw,
+  ScanBarcode,
   Search,
   ShoppingCart,
   Star,
@@ -46,6 +47,8 @@ import { ServiceIcon } from '../../components/ui/ServiceIcon.tsx';
 import { ServiceConfigurator } from './ServiceConfigurator.tsx';
 import { CheckoutModal, type CheckoutLoyaltyRedemption } from './CheckoutModal.tsx';
 import { PosQuickModals } from '../../components/pos/PosQuickModals.tsx';
+import { PrintPricingCalculator } from '../../components/pos/PrintPricingCalculator.tsx';
+import type { PrintQuoteResult } from '../../shared/printQuoteCalculator.ts';
 import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
 
 interface PosModuleProps {
@@ -57,6 +60,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     settings,
     categories,
     services,
+    inventory,
     customers,
     transactions,
     session,
@@ -97,10 +101,13 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
   const [customItemOpen, setCustomItemOpen] = useState(false);
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [recallModalOpen, setRecallModalOpen] = useState(false);
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'barcode' | 'loyalty'>('barcode');
   const [receiptTxn, setReceiptTxn] = useState<Transaction | null>(null);
   const [receiptIsDraft, setReceiptIsDraft] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
 
   // Custom service form
   const [customName, setCustomName] = useState('');
@@ -165,6 +172,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         return (
           s.name.toLowerCase().includes(q) ||
           s.sku.toLowerCase().includes(q) ||
+          (s.barcode || '').toLowerCase().includes(q) ||
           s.description.toLowerCase().includes(q)
         );
       });
@@ -229,9 +237,17 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     );
   };
 
-  const handlePosScanCode = (rawCode: string): boolean => {
+  const handlePosScanCodeDetailed = (rawCode: string): {
+    matched: boolean;
+    kind: 'service' | 'customer' | 'unknown';
+    label: string;
+    detail?: string;
+    requiresConfiguration?: boolean;
+  } => {
     const trimmed = rawCode.trim();
-    if (!trimmed) return false;
+    if (!trimmed) {
+      return { matched: false, kind: 'unknown', label: 'Empty scan' };
+    }
 
     const customerMatch = matchCustomerFromQrScan(trimmed, customers);
     if (customerMatch.customer) {
@@ -241,19 +257,73 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         `Linked loyalty member ${customerMatch.customer.name} (${customerMatch.customer.loyaltyPoints} pts).`,
         'success',
       );
-      return true;
+      return {
+        matched: true,
+        kind: 'customer',
+        label: customerMatch.customer.name,
+        detail: `${customerMatch.customer.loyaltyPoints} pts linked`,
+      };
     }
 
-    const matchedService = matchServiceFromScan(trimmed, services);
+    const matchedService = matchServiceFromScan(trimmed, services, inventory);
     if (matchedService) {
-      handleQuickAddService(matchedService);
       setSearchQuery('');
+      if (matchedService.requiresConfiguration) {
+        setConfigService(matchedService);
+        notify(`Configure ${matchedService.name} options to add to order.`, 'info');
+        return {
+          matched: true,
+          kind: 'service',
+          label: matchedService.name,
+          detail: 'Configure options',
+          requiresConfiguration: true,
+        };
+      }
+
+      const existingIdx = cart.findIndex(
+        (item) =>
+          !item.isCustomItem &&
+          item.serviceId === matchedService.id &&
+          item.discountType === 'none',
+      );
+
+      if (existingIdx !== -1) {
+        const current = cart[existingIdx];
+        const currentQty = matchedService.allowPagesAndCopies
+          ? Math.max(1, Math.round(current.config?.copies ?? 1))
+          : Math.max(1, Math.round(current.config?.quantity ?? 1));
+        const nextQty = currentQty + 1;
+        handleUpdateCartQuantity(current.id, nextQty);
+        notify(`${matchedService.name} quantity updated to ${nextQty}.`, 'success');
+        return {
+          matched: true,
+          kind: 'service',
+          label: matchedService.name,
+          detail: `Qty ${nextQty} · ${formatCurrency(matchedService.basePrice, taxCurr)}`,
+        };
+      }
+
+      addConfiguredServiceToCart(matchedService, getDefaultServiceSelection(matchedService));
       notify(`Added ${matchedService.name} to order.`, 'success');
-      return true;
+      return {
+        matched: true,
+        kind: 'service',
+        label: matchedService.name,
+        detail: `Qty 1 · ${formatCurrency(matchedService.basePrice, taxCurr)}`,
+      };
     }
 
-    notify(`No matching loyalty QR or service SKU found for "${trimmed}".`, 'info');
-    return false;
+    notify(`No matching loyalty QR or product barcode found for "${trimmed}".`, 'info');
+    return {
+      matched: false,
+      kind: 'unknown',
+      label: `No product match for "${trimmed}"`,
+      detail: 'Check barcode or SKU',
+    };
+  };
+
+  const handlePosScanCode = (rawCode: string): boolean => {
+    return handlePosScanCodeDetailed(rawCode).matched;
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -338,6 +408,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     const res = await submitTransaction(txn);
     setCart([]);
     setOrderNotes('');
+    setNoteOpen(false);
     setOrderDiscountType('none');
     setOrderDiscountValue(0);
     setSelectedTaxRegionId(taxCurr.activeRegionId || '');
@@ -465,6 +536,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     const res = await submitTransaction(txn);
     setCart([]);
     setOrderNotes('');
+    setNoteOpen(false);
     setOrderDiscountType('none');
     setOrderDiscountValue(0);
     setSelectedTaxRegionId(taxCurr.activeRegionId || '');
@@ -520,6 +592,48 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     setCustomItemOpen(false);
   };
 
+  const handleAddCalculatedQuote = (quote: PrintQuoteResult) => {
+    const unitPrice = Number((quote.finalTotal / quote.quantity).toFixed(2));
+    const item: CartItem = {
+      id: `ci_quote_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      serviceId: 'custom',
+      sku: `QUOTE-${quote.paperType.weightLabel.toUpperCase()}`,
+      serviceName: `Custom Print · ${quote.paperType.name}`,
+      pricingMethod: 'per_sqft',
+      unitLabel: 'pc',
+      unitPrice,
+      effectiveQuantity: quote.quantity,
+      displaySummary: quote.summaryLabel,
+      config: {
+        quantity: quote.quantity,
+        pages: 1,
+        copies: 1,
+        width: quote.width,
+        height: quote.height,
+        dimensionUnit: quote.dimensionUnit,
+        selectedAttributes: {
+          paperType: quote.paperType.name,
+          finishing: quote.finishingOption,
+        },
+        isRush: quote.rushSurcharge > 0,
+        designFee: quote.designFee,
+        laborFee: 0,
+        notes: quote.summaryLabel,
+      },
+      discountType: 'none',
+      discountValue: 0,
+      lineSubtotal: quote.finalTotal,
+      lineDiscount: 0,
+      lineTotal: quote.finalTotal,
+      costTotal: quote.estimatedCost,
+      requiresProductionJob: true,
+      consumables: [],
+      isCustomItem: true,
+    };
+    setCart((prev) => [...prev, item]);
+    notify(`Added calculated print quote (${quote.summaryLabel}) to order.`, 'success');
+  };
+
   const handleRecallOrder = async (held: Transaction) => {
     setCart(held.items);
     setSelectedCustomerId(held.customerId || '');
@@ -556,7 +670,11 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         {cart.length > 0 && (
           <button
             type="button"
-            onClick={() => setCart([])}
+            onClick={() => {
+              setCart([]);
+              setOrderNotes('');
+              setNoteOpen(false);
+            }}
             className="text-xs font-medium text-[#DC2626] hover:underline cursor-pointer"
           >
             Clear
@@ -583,7 +701,10 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
           type="button"
           title="Scan Loyalty Card QR"
           aria-label="Scan Loyalty Card QR"
-          onClick={() => setScannerOpen(true)}
+          onClick={() => {
+            setScannerMode('loyalty');
+            setScannerOpen(true);
+          }}
           style={{ borderRadius: 'var(--pos-radius)' }}
           className="h-10 w-10 border border-[var(--pos-border)] flex items-center justify-center text-[var(--pos-text-muted)] hover:text-[var(--pos-primary)] hover:border-[var(--pos-primary)] hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
         >
@@ -661,93 +782,111 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
 
       {/* Totals & Actions */}
       <div className="pt-3 border-t border-[var(--pos-border)] space-y-2.5">
-        <Input
-          placeholder="Order note / job deadline..."
-          value={orderNotes}
-          onChange={(e) => setOrderNotes(e.target.value)}
-        />
-
-        <div className="space-y-1 text-xs">
-          <div className="flex justify-between text-[var(--pos-text-muted)]">
-            <span>Subtotal</span>
-            <span className="font-mono-num">{formatCurrency(orderTotals.subtotal, taxCurr)}</span>
-          </div>
-          <div className="flex justify-between items-center text-[var(--pos-text-muted)]">
-            {canApplyDiscounts ? (
+        {cart.length > 0 && (
+          <>
+            {(noteOpen || orderNotes.trim().length > 0) ? (
+              <Input
+                placeholder="Order note or job deadline..."
+                value={orderNotes}
+                onChange={(e) => setOrderNotes(e.target.value)}
+                autoFocus={noteOpen}
+              />
+            ) : (
               <button
                 type="button"
-                onClick={() => setDiscountModalOpen(true)}
-                className="inline-flex items-center gap-1 hover:text-[var(--pos-primary)] cursor-pointer"
+                onClick={() => setNoteOpen(true)}
+                className="text-xs text-[var(--pos-text-muted)] hover:text-[var(--pos-primary)] transition-colors cursor-pointer"
               >
-                <span>Discount</span>
-                <Percent className="w-3 h-3" />
+                + Add order note
               </button>
-            ) : (
-              <span title="Discounts are restricted for your role">Discount</span>
             )}
-            <span className="font-mono-num text-[#16A34A]">
-              -{formatCurrency(orderTotals.orderDiscountAmount + orderTotals.itemDiscountsTotal, taxCurr)}
-            </span>
-          </div>
-          {taxCurr.taxEnabled && (taxCurr.regionalTaxRates?.length ?? 0) > 0 && (
-            <div className="py-1">
-              <Select
-                aria-label="Order tax region"
-                value={selectedTaxRegionId}
-                onChange={(e) => setSelectedTaxRegionId(e.target.value)}
-                options={[
-                  {
-                    value: '',
-                    label: `Store Default (${taxCurr.taxName} ${taxCurr.taxRatePercent}%)`,
-                  },
-                  ...(taxCurr.regionalTaxRates || []).map((r) => ({
-                    value: r.id,
-                    label: `${r.name} (${r.taxName} ${r.ratePercent}%)`,
-                  })),
-                ]}
-              />
-            </div>
-          )}
-          {taxCurr.taxEnabled && (
-            orderTotals.taxBreakdown.length > 0 ? (
-              <div className="space-y-0.5">
-                {orderTotals.taxBreakdown.map((line) => (
-                  <div
-                    key={line.id}
-                    className="flex justify-between text-[var(--pos-text-muted)]"
-                  >
-                    <span className="truncate pr-2">
-                      {line.label} ({line.ratePercent}%{line.taxInclusive ? ' incl.' : ''})
-                    </span>
-                    <span className="font-mono-num shrink-0">
-                      {formatCurrency(line.taxAmount, taxCurr)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
+
+            <div className="space-y-1 text-xs">
               <div className="flex justify-between text-[var(--pos-text-muted)]">
-                <span>
-                  {taxCurr.taxName} ({orderTotals.effectiveTaxRatePercent}%)
-                </span>
-                <span className="font-mono-num">{formatCurrency(orderTotals.taxAmount, taxCurr)}</span>
+                <span>Subtotal</span>
+                <span className="font-mono-num">{formatCurrency(orderTotals.subtotal, taxCurr)}</span>
               </div>
-            )
-          )}
-          <div className="flex justify-between items-center pt-1.5 border-t border-[var(--pos-border)]">
-            <span className="text-sm font-semibold text-[var(--pos-text)]">Total amount</span>
-            <span className="text-lg font-bold font-mono-num text-[var(--pos-text)]">
-              {formatCurrency(orderTotals.totalAmount, taxCurr)}
-            </span>
-          </div>
-          {selectedCustomer && orderTotals.totalAmount > 0 && (
-            <div className="flex justify-between text-[11px] text-[var(--pos-text-muted)]">
-              <span>Loyalty points ({selectedCustomer.name})</span>
-              <span className="font-mono-num font-semibold text-[var(--pos-primary)]">
-                +{calculateLoyaltyPoints(orderTotals.totalAmount, { transactionType: 'sale', hasCustomer: true })} pts
-              </span>
+              {(orderTotals.orderDiscountAmount + orderTotals.itemDiscountsTotal > 0 || canApplyDiscounts) && (
+                <div className="flex justify-between items-center text-[var(--pos-text-muted)]">
+                  {canApplyDiscounts ? (
+                    <button
+                      type="button"
+                      onClick={() => setDiscountModalOpen(true)}
+                      className="inline-flex items-center gap-1 hover:text-[var(--pos-primary)] cursor-pointer"
+                    >
+                      <span>Discount</span>
+                      <Percent className="w-3 h-3" />
+                    </button>
+                  ) : (
+                    <span title="Discounts are restricted for your role">Discount</span>
+                  )}
+                  <span className="font-mono-num text-[#16A34A]">
+                    -{formatCurrency(orderTotals.orderDiscountAmount + orderTotals.itemDiscountsTotal, taxCurr)}
+                  </span>
+                </div>
+              )}
+              {taxCurr.taxEnabled && (taxCurr.regionalTaxRates?.length ?? 0) > 0 && (
+                <div className="py-1">
+                  <Select
+                    aria-label="Order tax region"
+                    value={selectedTaxRegionId}
+                    onChange={(e) => setSelectedTaxRegionId(e.target.value)}
+                    options={[
+                      {
+                        value: '',
+                        label: `Store Default (${taxCurr.taxName} ${taxCurr.taxRatePercent}%)`,
+                      },
+                      ...(taxCurr.regionalTaxRates || []).map((r) => ({
+                        value: r.id,
+                        label: `${r.name} (${r.taxName} ${r.ratePercent}%)`,
+                      })),
+                    ]}
+                  />
+                </div>
+              )}
+              {taxCurr.taxEnabled && (
+                orderTotals.taxBreakdown.length > 0 ? (
+                  <div className="space-y-0.5">
+                    {orderTotals.taxBreakdown.map((line) => (
+                      <div
+                        key={line.id}
+                        className="flex justify-between text-[var(--pos-text-muted)]"
+                      >
+                        <span className="truncate pr-2">
+                          {line.label} ({line.ratePercent}%{line.taxInclusive ? ' incl.' : ''})
+                        </span>
+                        <span className="font-mono-num shrink-0">
+                          {formatCurrency(line.taxAmount, taxCurr)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex justify-between text-[var(--pos-text-muted)]">
+                    <span>
+                      {taxCurr.taxName} ({orderTotals.effectiveTaxRatePercent}%)
+                    </span>
+                    <span className="font-mono-num">{formatCurrency(orderTotals.taxAmount, taxCurr)}</span>
+                  </div>
+                )
+              )}
+              {selectedCustomer && orderTotals.totalAmount > 0 && (
+                <div className="flex justify-between text-[11px] text-[var(--pos-text-muted)]">
+                  <span>Loyalty points ({selectedCustomer.name})</span>
+                  <span className="font-mono-num font-semibold text-[var(--pos-primary)]">
+                    +{calculateLoyaltyPoints(orderTotals.totalAmount, { transactionType: 'sale', hasCustomer: true })} pts
+                  </span>
+                </div>
+              )}
             </div>
-          )}
+          </>
+        )}
+
+        <div className="flex justify-between items-center pt-1">
+          <span className="text-sm font-semibold text-[var(--pos-text)]">Total</span>
+          <span className="text-lg font-bold font-mono-num text-[var(--pos-text)]">
+            {formatCurrency(orderTotals.totalAmount, taxCurr)}
+          </span>
         </div>
 
         <Button
@@ -759,36 +898,42 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
           Receive payment {layoutTier === 'desktop' ? '(F12)' : ''}
         </Button>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-4 gap-1 pt-0.5">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={cart.length === 0}
             onClick={() => void handleSaveOrder('held')}
+            className="px-1.5 text-[11px]"
+            title="Put order on hold (F9)"
           >
-            <PauseCircle className="w-3.5 h-3.5" />
-            Hold
+            <PauseCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Hold</span>
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={cart.length === 0}
             onClick={() => void handleSaveOrder('quotation')}
+            className="px-1.5 text-[11px]"
+            title="Save as quotation"
           >
-            <FileText className="w-3.5 h-3.5" />
-            Quote
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Quote</span>
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={cart.length === 0}
             onClick={handlePreviewDraftReceipt}
+            className="px-1.5 text-[11px]"
+            title="Preview draft receipt"
           >
-            <Eye className="w-3.5 h-3.5" />
-            Preview Receipt
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span>Preview Receipt</span>
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             disabled={transactions.filter((t) => t.type === 'sale').length === 0}
             onClick={() => {
@@ -798,9 +943,11 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                 setReceiptTxn(latest);
               }
             }}
+            className="px-1.5 text-[11px]"
+            title="View last completed receipt"
           >
-            <Printer className="w-3.5 h-3.5" />
-            Last Receipt
+            <Printer className="w-3.5 h-3.5 shrink-0" />
+            <span>Last Receipt</span>
           </Button>
         </div>
       </div>
@@ -819,8 +966,8 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
               leftIcon={<Search className="w-4 h-4" />}
               placeholder={
                 layoutTier === 'desktop'
-                  ? 'Search services, SKU, or scan barcode... (F4)'
-                  : 'Search services...'
+                  ? 'Search services or scan barcode… (F4)'
+                  : 'Search services…'
               }
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -831,10 +978,15 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
           <Button
             variant="outline"
             size="md"
-            onClick={() => setScannerOpen(true)}
-            title="Barcode lookup / camera scan"
+            onClick={() => {
+              setScannerMode('barcode');
+              setScannerOpen(true);
+            }}
+            title="Camera barcode checkout scan"
+            aria-label="Scan barcode or QR"
           >
-            <Camera className="w-4 h-4" />
+            <ScanBarcode className="w-4 h-4" />
+            <span className="hidden sm:inline">Scan Barcode</span>
           </Button>
 
           <Button
@@ -848,13 +1000,26 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
           </Button>
 
           <Button
+            variant={calculatorOpen ? 'primary' : 'outline'}
+            size="md"
+            aria-pressed={calculatorOpen}
+            onClick={() => setCalculatorOpen((prev) => !prev)}
+            title="Toggle standalone dynamic print pricing calculator"
+          >
+            <Calculator className="w-4 h-4" />
+            <span className="hidden sm:inline">Price Calculator</span>
+          </Button>
+
+          <Button
             variant="outline"
             size="md"
             onClick={() => setRecallModalOpen(true)}
             title="Recall held order (F10)"
           >
             <RotateCcw className="w-4 h-4" />
-            <span className="hidden sm:inline">Recall ({heldOrders.length})</span>
+            <span className="hidden sm:inline">
+              Recall{heldOrders.length > 0 ? ` (${heldOrders.length})` : ''}
+            </span>
           </Button>
 
           <div className="hidden sm:flex items-center border border-[var(--pos-border)] rounded-lg p-0.5 bg-[var(--pos-surface)]">
@@ -885,6 +1050,17 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
           </div>
         </div>
 
+        {calculatorOpen ? (
+          <div className="flex-1 overflow-y-auto pr-0.5 pb-20 lg:pb-2">
+            <PrintPricingCalculator
+              taxCurrency={taxCurr}
+              onAddToOrder={handleAddCalculatedQuote}
+              onClose={() => setCalculatorOpen(false)}
+              onNotify={notify}
+            />
+          </div>
+        ) : (
+          <>
         {/* Category Strip + Favorites / Recent Filter */}
         <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1">
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1022,6 +1198,8 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
 
       {/* Desktop & Tablet Landscape Persistent Right Cart Panel */}
@@ -1094,6 +1272,10 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         hasLinkedCustomer={Boolean(selectedCustomer)}
         customerAvailablePoints={selectedCustomer?.loyaltyPoints ?? 0}
         isMobileLayout={layoutTier === 'mobile'}
+        onScanMoreItems={() => {
+          setScannerMode('barcode');
+          setScannerOpen(true);
+        }}
         onCompletePayment={handleCompletePayment}
       />
 
@@ -1137,6 +1319,12 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         searchQuery={searchQuery}
         onChangeSearchQuery={setSearchQuery}
         onScanCode={handlePosScanCode}
+        onScanCodeDetailed={handlePosScanCodeDetailed}
+        defaultContinuousScan={scannerMode === 'barcode'}
+        scannerMode={scannerMode}
+        cartItemCount={cart.length}
+        cartTotal={orderTotals.totalAmount}
+        onProceedToCheckout={() => setCheckoutOpen(true)}
         onNotify={notify}
       />
 

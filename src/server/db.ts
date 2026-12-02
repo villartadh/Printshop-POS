@@ -83,6 +83,7 @@ export function initDatabase() {
     CREATE TABLE IF NOT EXISTS services (
       id TEXT PRIMARY KEY,
       sku TEXT NOT NULL,
+      barcode TEXT NOT NULL DEFAULT '',
       name TEXT NOT NULL,
       category_id TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
@@ -355,6 +356,8 @@ export function initDatabase() {
     }
   };
 
+  ensureColumn('services', 'barcode', "TEXT NOT NULL DEFAULT ''");
+
   ensureColumn('inventory_items', 'barcode', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('inventory_items', 'category_id', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('inventory_items', 'reserved_quantity', 'REAL NOT NULL DEFAULT 0');
@@ -615,17 +618,18 @@ export function seedDemoDataset() {
 
     const insertSrv = db.prepare(`
       INSERT OR IGNORE INTO services (
-        id, sku, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
+        id, sku, barcode, name, category_id, description, icon_name, pricing_method, base_price, unit_label,
         cost_estimate, requires_configuration, requires_production_job, allow_custom_dimensions,
         allow_pages_and_copies, allow_rush_fee, rush_fee_percent, default_design_fee,
         bulk_tiers_json, formula_expression, attribute_groups_json, consumables_json,
         is_favorite, is_archived, is_demo, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     `);
     for (const s of DEMO_SERVICES) {
       insertSrv.run(
         s.id,
         s.sku,
+        s.barcode || '',
         s.name,
         s.categoryId,
         s.description,

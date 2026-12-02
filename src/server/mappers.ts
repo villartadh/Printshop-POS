@@ -210,6 +210,7 @@ export function mapServiceRow(row: Record<string, unknown>): PrintService {
   return {
     id: String(row.id),
     sku: String(row.sku),
+    barcode: String(row.barcode || ''),
     name: String(row.name),
     categoryId: String(row.category_id),
     description: String(row.description || ''),

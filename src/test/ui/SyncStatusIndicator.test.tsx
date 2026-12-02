@@ -402,4 +402,116 @@ describe('SyncStatusIndicator & Offline DB Monitoring', () => {
       });
     }
   });
+
+  it('displays explicit online, offline, and active syncing PWA states driven by IndexedDB queue', async () => {
+    let resolveSyncRequest: ((value: Response) => void) | null = null;
+    setNavigatorOnline(true);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const pathname = rawUrl.split('?')[0];
+
+      if (pathname.endsWith('/api/auth/status')) {
+        return jsonResponse({ needsSetup: false, quickUsers: [] });
+      }
+      if (pathname.endsWith('/api/auth/pin-login')) {
+        return jsonResponse({
+          token: 'pwa-sync-token',
+          user: {
+            id: 'usr-1',
+            username: 'maria',
+            fullName: 'Maria Santos',
+            email: 'maria@printshop.local',
+            role: 'admin',
+            hasPin: true,
+            isActive: true,
+            preferredLandingModule: 'pos',
+            createdAt: new Date().toISOString(),
+          },
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        });
+      }
+      if (pathname.endsWith('/api/bootstrap')) {
+        return jsonResponse({
+          settings: DEFAULT_SETTINGS,
+          categories: DEMO_CATEGORIES,
+          supplyCategories: DEFAULT_SUPPLY_CATEGORIES,
+          services: DEMO_SERVICES,
+          inventory: DEMO_INVENTORY,
+          suppliers: DEMO_SUPPLIERS,
+          supplierDocuments: [],
+          stockMovements: DEMO_STOCK_MOVEMENTS,
+          customers: [],
+          transactions: [],
+          printJobs: [],
+          expenses: [],
+          shifts: [],
+          users: [],
+          auditLogs: [],
+          serverTime: new Date().toISOString(),
+        });
+      }
+      if (pathname.endsWith('/api/sync/batch')) {
+        return await new Promise<Response>((resolve) => {
+          resolveSyncRequest = resolve;
+        });
+      }
+      return jsonResponse({ ok: true });
+    });
+
+    let latestCtx: ReturnType<typeof useApp> | null = null;
+    const { user } = renderWithProviders(
+      <SyncTestHarness
+        autoSignIn={true}
+        onReady={(ctx) => {
+          latestCtx = ctx;
+        }}
+      />,
+      { fetchMock },
+    );
+
+    await waitFor(() => expect(latestCtx?.session).not.toBeNull());
+
+    const syncButton = screen.getByRole('button', {
+      name: /Offline database and sync status/i,
+    });
+    expect(syncButton).toHaveAttribute('data-sync-state', 'online');
+    expect(syncButton).toHaveTextContent('Online · Synced');
+
+    await act(async () => {
+      setNavigatorOnline(false);
+      window.dispatchEvent(new Event('offline'));
+    });
+
+    await waitFor(() => expect(syncButton).toHaveAttribute('data-sync-state', 'offline'));
+    expect(syncButton).toHaveTextContent('Offline');
+
+    await act(async () => {
+      await latestCtx!.submitTransaction(makeOfflineSampleTransaction('txn_pwa_1'));
+    });
+    expect(syncButton).toHaveTextContent('Offline (1)');
+
+    await act(async () => {
+      setNavigatorOnline(true);
+      window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => expect(syncButton).toHaveAttribute('data-sync-state', 'syncing'));
+    expect(syncButton).toHaveTextContent('Syncing (1)');
+
+    await act(async () => {
+      resolveSyncRequest?.(
+        jsonResponse({
+          results: [{ clientMutationId: 'mut_txn_pwa_1', status: 'applied' }],
+          syncedAt: new Date().toISOString(),
+        }),
+      );
+    });
+
+    await waitFor(() => expect(syncButton).toHaveAttribute('data-sync-state', 'online'));
+    expect(syncButton).toHaveTextContent('Online · Synced +1');
+
+    await user.click(syncButton);
+    expect(screen.getByText(/PWA Sync & Offline Database/i)).toBeInTheDocument();
+  });
 });

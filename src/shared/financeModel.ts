@@ -356,6 +356,50 @@ function formatUtcDateLabel(utcMidnightMs: number): string {
   });
 }
 
+function resolveUtcDateWindow(params: {
+  days?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  nowMs?: number;
+}): { startMs: number; endMs: number; startKey: string; endKey: string } {
+  const { days = 30, dateFrom, dateTo, nowMs = Date.now() } = params;
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const todayUtcKey = toUtcDateKey(safeNowMs);
+  const todayUtcMs = parseUtcDateKeyMs(todayUtcKey);
+
+  const clampedDays = Math.max(1, Math.min(366, Math.round(Number(days) || 30)));
+  let startMs = todayUtcMs - (clampedDays - 1) * 86400000;
+  let endMs = todayUtcMs;
+
+  if (dateFrom && dateTo) {
+    const parsedFrom = parseUtcDateKeyMs(dateFrom);
+    const parsedTo = parseUtcDateKeyMs(dateTo);
+    if (Number.isFinite(parsedFrom) && Number.isFinite(parsedTo)) {
+      startMs = Math.min(parsedFrom, parsedTo);
+      endMs = Math.max(parsedFrom, parsedTo);
+      const maxSpanMs = 365 * 86400000;
+      if (endMs - startMs > maxSpanMs) {
+        startMs = endMs - maxSpanMs;
+      }
+    }
+  }
+
+  return {
+    startMs,
+    endMs,
+    startKey: toUtcDateKey(startMs),
+    endKey: toUtcDateKey(endMs),
+  };
+}
+
+function getTransactionUtcDateKey(t: Transaction): string {
+  const ts = parseTimestampMs(t.createdAt);
+  if (Number.isFinite(ts)) {
+    return toUtcDateKey(ts);
+  }
+  return /^\d{4}-\d{2}-\d{2}/.test(t.createdAt || '') ? t.createdAt.slice(0, 10) : '';
+}
+
 /**
  * Aggregates valid posted sales and operating expenses by calendar day
  * over a continuous window (defaulting to the last 30 days) with zero-filled
@@ -378,26 +422,7 @@ export function computeDailyRevenueSeries(params: {
     nowMs = Date.now(),
   } = params;
 
-  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const todayUtcKey = toUtcDateKey(safeNowMs);
-  const todayUtcMs = parseUtcDateKeyMs(todayUtcKey);
-
-  const clampedDays = Math.max(1, Math.min(366, Math.round(Number(days) || 30)));
-  let startMs = todayUtcMs - (clampedDays - 1) * 86400000;
-  let endMs = todayUtcMs;
-
-  if (dateFrom && dateTo) {
-    const parsedFrom = parseUtcDateKeyMs(dateFrom);
-    const parsedTo = parseUtcDateKeyMs(dateTo);
-    if (Number.isFinite(parsedFrom) && Number.isFinite(parsedTo)) {
-      startMs = Math.min(parsedFrom, parsedTo);
-      endMs = Math.max(parsedFrom, parsedTo);
-      const maxSpanMs = 365 * 86400000;
-      if (endMs - startMs > maxSpanMs) {
-        startMs = endMs - maxSpanMs;
-      }
-    }
-  }
+  const { startMs, endMs } = resolveUtcDateWindow({ days, dateFrom, dateTo, nowMs });
 
   const bucketMap = new Map<
     string,
@@ -431,12 +456,7 @@ export function computeDailyRevenueSeries(params: {
     if (!t || t.type !== 'sale') continue;
     if (t.paymentStatus === 'voided' || t.paymentStatus === 'refunded') continue;
 
-    const ts = parseTimestampMs(t.createdAt);
-    const key = Number.isFinite(ts)
-      ? toUtcDateKey(ts)
-      : /^\d{4}-\d{2}-\d{2}/.test(t.createdAt || '')
-        ? t.createdAt.slice(0, 10)
-        : '';
+    const key = getTransactionUtcDateKey(t);
     const bucket = key ? bucketMap.get(key) : undefined;
     if (!bucket) continue;
 
@@ -539,4 +559,194 @@ export function computeDailyRevenueSeries(params: {
     growthPercent,
   };
 }
+
+export interface TopSellingServiceMetric {
+  serviceId: string;
+  serviceName: string;
+  categoryName: string;
+  revenue: number;
+  unitsSold: number;
+  orderCount: number;
+  costTotal: number;
+  grossProfit: number;
+  revenueSharePercent: number;
+  averageSellingPrice: number;
+}
+
+export interface SalesOverviewAnalytics {
+  daysWindow: number;
+  dateFrom: string;
+  dateTo: string;
+  dailyTrend: DailyRevenueSummary;
+  topServicesByRevenue: TopSellingServiceMetric[];
+  topServicesByUnits: TopSellingServiceMetric[];
+  totalRevenue: number;
+  totalOrders: number;
+  totalUnitsSold: number;
+  averageOrderValue: number;
+  topService: TopSellingServiceMetric | null;
+  grossProfit: number;
+  grossMarginPercent: number | null;
+}
+
+/**
+ * Computes manager Sales Overview metrics combining zero-filled daily revenue trends
+ * and top-selling print services ranked by revenue and print volume across a date window.
+ */
+export function computeSalesOverviewAnalytics(params: {
+  transactions: Transaction[];
+  services?: PrintService[];
+  categories?: ServiceCategory[];
+  expenses?: ExpenseRecord[];
+  days?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  nowMs?: number;
+  maxTopServices?: number;
+}): SalesOverviewAnalytics {
+  const {
+    transactions,
+    services = [],
+    categories = [],
+    expenses = [],
+    days = 30,
+    dateFrom,
+    dateTo,
+    nowMs = Date.now(),
+    maxTopServices = 8,
+  } = params;
+
+  const { startKey, endKey } = resolveUtcDateWindow({ days, dateFrom, dateTo, nowMs });
+  const dailyTrend = computeDailyRevenueSeries({
+    transactions,
+    expenses,
+    days,
+    dateFrom,
+    dateTo,
+    nowMs,
+  });
+
+  const serviceById = new Map(services.map((s) => [s.id, s]));
+  const categoryById = new Map(categories.map((c) => [c.id, c.name]));
+
+  const accumulator = new Map<
+    string,
+    {
+      serviceId: string;
+      serviceName: string;
+      categoryName: string;
+      revenue: number;
+      unitsSold: number;
+      costTotal: number;
+      orderIds: Set<string>;
+    }
+  >();
+
+  let totalUnitsSold = 0;
+  let totalServiceRevenue = 0;
+  let totalMaterialCost = 0;
+
+  for (const t of transactions) {
+    if (!t || t.type !== 'sale') continue;
+    if (t.paymentStatus === 'voided' || t.paymentStatus === 'refunded') continue;
+
+    const key = getTransactionUtcDateKey(t);
+    if (!key || key < startKey || key > endKey) continue;
+
+    for (const item of t.items || []) {
+      if (!item) continue;
+      const serviceKey = item.serviceId || item.serviceName || 'custom';
+      const srv = item.serviceId ? serviceById.get(item.serviceId) : undefined;
+      const categoryName =
+        (srv?.categoryId ? categoryById.get(srv.categoryId) : undefined) || 'Print Services';
+      const lineRevenue = safeNonNegative(item.lineTotal);
+      const qty = safeNonNegative(item.effectiveQuantity);
+      const cost = safeNonNegative(item.costTotal);
+
+      const entry = accumulator.get(serviceKey) || {
+        serviceId: serviceKey,
+        serviceName: item.serviceName || srv?.name || 'Custom Service',
+        categoryName,
+        revenue: 0,
+        unitsSold: 0,
+        costTotal: 0,
+        orderIds: new Set<string>(),
+      };
+
+      entry.revenue = roundCurrency(entry.revenue + lineRevenue);
+      entry.unitsSold = Number((entry.unitsSold + qty).toFixed(2));
+      entry.costTotal = roundCurrency(entry.costTotal + cost);
+      entry.orderIds.add(t.id);
+      accumulator.set(serviceKey, entry);
+
+      totalUnitsSold = Number((totalUnitsSold + qty).toFixed(2));
+      totalServiceRevenue = roundCurrency(totalServiceRevenue + lineRevenue);
+      totalMaterialCost = roundCurrency(totalMaterialCost + cost);
+    }
+  }
+
+  const serviceMetrics: TopSellingServiceMetric[] = Array.from(accumulator.values()).map((entry) => {
+    const grossProfit = roundCurrency(entry.revenue - entry.costTotal);
+    const revenueSharePercent =
+      totalServiceRevenue > 0
+        ? Number(((entry.revenue / totalServiceRevenue) * 100).toFixed(1))
+        : 0;
+    const averageSellingPrice =
+      entry.unitsSold > 0 ? roundCurrency(entry.revenue / entry.unitsSold) : 0;
+
+    return {
+      serviceId: entry.serviceId,
+      serviceName: entry.serviceName,
+      categoryName: entry.categoryName,
+      revenue: entry.revenue,
+      unitsSold: entry.unitsSold,
+      orderCount: entry.orderIds.size,
+      costTotal: entry.costTotal,
+      grossProfit,
+      revenueSharePercent,
+      averageSellingPrice,
+    };
+  });
+
+  const safeLimit = Math.max(1, Math.min(20, maxTopServices));
+  const topServicesByRevenue = [...serviceMetrics]
+    .sort((a, b) => {
+      if (b.revenue !== a.revenue) return b.revenue - a.revenue;
+      if (b.unitsSold !== a.unitsSold) return b.unitsSold - a.unitsSold;
+      return a.serviceName.localeCompare(b.serviceName);
+    })
+    .slice(0, safeLimit);
+
+  const topServicesByUnits = [...serviceMetrics]
+    .sort((a, b) => {
+      if (b.unitsSold !== a.unitsSold) return b.unitsSold - a.unitsSold;
+      if (b.revenue !== a.revenue) return b.revenue - a.revenue;
+      return a.serviceName.localeCompare(b.serviceName);
+    })
+    .slice(0, safeLimit);
+
+  const totalRevenue = dailyTrend.totalRevenue;
+  const totalOrders = dailyTrend.totalOrders;
+  const averageOrderValue = totalOrders > 0 ? roundCurrency(totalRevenue / totalOrders) : 0;
+  const grossProfit = roundCurrency(totalRevenue - totalMaterialCost);
+  const grossMarginPercent =
+    totalRevenue > 0 ? Number(((grossProfit / totalRevenue) * 100).toFixed(1)) : null;
+
+  return {
+    daysWindow: dailyTrend.days.length,
+    dateFrom: startKey,
+    dateTo: endKey,
+    dailyTrend,
+    topServicesByRevenue,
+    topServicesByUnits,
+    totalRevenue,
+    totalOrders,
+    totalUnitsSold,
+    averageOrderValue,
+    topService: topServicesByRevenue[0] ?? null,
+    grossProfit,
+    grossMarginPercent,
+  };
+}
+
 

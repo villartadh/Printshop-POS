@@ -564,6 +564,7 @@ export function cloneServiceDraft(
 
   return {
     sku,
+    barcode: '',
     name: candidateName,
     categoryId: source.categoryId,
     description: source.description,
@@ -616,6 +617,7 @@ export function instantiateServiceFromBlueprint(
 
   return {
     sku,
+    barcode: '',
     name,
     categoryId: matchedCat?.id || '',
     description: blueprint.tagline,
@@ -674,6 +676,7 @@ export function normalizeAndValidateServicePayload(
 
   const rawSku = typeof input?.sku === 'string' ? input.sku.trim().toUpperCase() : '';
   const sku = rawSku || `SRV-${Date.now().toString().slice(-4)}`;
+  const barcode = typeof input?.barcode === 'string' ? input.barcode.trim().slice(0, 64) : '';
 
   const toFiniteNonNeg = (val: unknown, fallback = 0): number | null => {
     if (val === undefined || val === null || val === '') return fallback;
@@ -873,6 +876,7 @@ export function normalizeAndValidateServicePayload(
     valid: true,
     service: {
       sku,
+      barcode,
       name,
       categoryId,
       description: typeof input?.description === 'string' ? input.description.trim() : '',

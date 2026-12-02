@@ -112,6 +112,11 @@ export const SettingsModule: React.FC = () => {
   const [newRegionRate, setNewRegionRate] = useState('12');
   const [newRegionInclusive, setNewRegionInclusive] = useState(false);
 
+  // Progressive disclosure toggles for advanced settings
+  const [showAdvancedTokens, setShowAdvancedTokens] = useState(false);
+  const [showNavCustomizer, setShowNavCustomizer] = useState(false);
+  const [showTaxRules, setShowTaxRules] = useState(false);
+
   useEffect(() => {
     const prev = prevSettingsRef.current;
     prevSettingsRef.current = settings;
@@ -389,9 +394,9 @@ export const SettingsModule: React.FC = () => {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[var(--pos-text)]">Settings & Customization</h1>
+          <h1 className="text-xl font-bold text-[var(--pos-text)]">Settings</h1>
           <p className="text-xs text-[var(--pos-text-muted)]">
-            Customize branding, design tokens, layout density, tax rules, users, and offline sync
+            Store profile, appearance, tax rules, staff PINs, and offline backups
           </p>
         </div>
         {canConfigure ? (
@@ -613,10 +618,15 @@ export const SettingsModule: React.FC = () => {
       )}
 
       {tab === 'appearance' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <Card className="space-y-3.5">
+        <div className="space-y-4">
+          <Card className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">Design Tokens & Theme</h2>
+              <div>
+                <h2 className="text-sm font-semibold">Display &amp; Startup Preferences</h2>
+                <p className="text-xs text-[var(--pos-text-muted)]">
+                  Choose light or dark theme, button spacing, and the default opening screen
+                </p>
+              </div>
               <ThemeSwitcher variant="segmented" showLabels />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -658,145 +668,187 @@ export const SettingsModule: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {(
-                [
-                  { key: 'primary', label: 'Primary' },
-                  { key: 'navBackground', label: 'Navigation' },
-                  { key: 'appBackground', label: 'Background' },
-                  { key: 'surface', label: 'Surface' },
-                ] as const
-              ).map((c) => (
-                <div key={c.key}>
-                  <label className="block text-xs font-medium text-[var(--pos-text-muted)] mb-1">
-                    {c.label}
-                  </label>
-                  <div className="flex items-center gap-2 border border-[var(--pos-border)] rounded-lg px-2 py-1.5">
-                    <input
-                      type="color"
-                      value={draft.tokens[c.key]}
+            <div className="pt-2 border-t border-[var(--pos-border)]">
+              <button
+                type="button"
+                aria-expanded={showAdvancedTokens}
+                onClick={() => setShowAdvancedTokens((v) => !v)}
+                className="flex items-center gap-1.5 text-xs font-medium text-[var(--pos-primary)] hover:underline cursor-pointer"
+              >
+                {showAdvancedTokens ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {showAdvancedTokens
+                    ? 'Hide Advanced Colors & Typography'
+                    : 'Advanced Colors, Fonts & JSON Config'}
+                </span>
+              </button>
+
+              {showAdvancedTokens && (
+                <div className="mt-3.5 space-y-3.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {(
+                      [
+                        { key: 'primary', label: 'Primary' },
+                        { key: 'navBackground', label: 'Navigation' },
+                        { key: 'appBackground', label: 'Background' },
+                        { key: 'surface', label: 'Surface' },
+                      ] as const
+                    ).map((c) => (
+                      <div key={c.key}>
+                        <label className="block text-xs font-medium text-[var(--pos-text-muted)] mb-1">
+                          {c.label}
+                        </label>
+                        <div className="flex items-center gap-2 border border-[var(--pos-border)] rounded-lg px-2 py-1.5">
+                          <input
+                            type="color"
+                            value={draft.tokens[c.key]}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                tokens: { ...draft.tokens, [c.key]: e.target.value },
+                              })
+                            }
+                            className="h-6 w-6 rounded cursor-pointer border-0 bg-transparent"
+                          />
+                          <span className="text-[11px] font-mono-num">{draft.tokens[c.key]}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <Select
+                      label="Font Family"
+                      value={draft.tokens.fontFamily}
                       onChange={(e) =>
                         setDraft({
                           ...draft,
-                          tokens: { ...draft.tokens, [c.key]: e.target.value },
+                          tokens: { ...draft.tokens, fontFamily: e.target.value },
                         })
                       }
-                      className="h-6 w-6 rounded cursor-pointer border-0 bg-transparent"
+                      options={[
+                        { value: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans' },
+                        { value: 'DM Sans', label: 'DM Sans' },
+                        { value: 'Inter', label: 'Inter' },
+                        { value: 'Segoe UI', label: 'Segoe UI' },
+                        { value: 'Roboto', label: 'Roboto' },
+                      ]}
                     />
-                    <span className="text-[11px] font-mono-num">{draft.tokens[c.key]}</span>
+                    <Select
+                      label="Font Scale"
+                      value={String(draft.tokens.fontSizeScale)}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          tokens: { ...draft.tokens, fontSizeScale: Number(e.target.value) },
+                        })
+                      }
+                      options={[
+                        { value: '0.9', label: '90% (Compact)' },
+                        { value: '1', label: '100% (Standard)' },
+                        { value: '1.1', label: '110% (Large)' },
+                        { value: '1.2', label: '120% (Accessible)' },
+                      ]}
+                    />
+                    <Input
+                      label="Corner Radius (px)"
+                      type="number"
+                      min="2"
+                      max="20"
+                      value={draft.tokens.borderRadiusPx}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          tokens: { ...draft.tokens, borderRadiusPx: Number(e.target.value) || 10 },
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button variant="outline" size="sm" onClick={handleExportConfig}>
+                      <Download className="w-3.5 h-3.5" />
+                      Export Config JSON
+                    </Button>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--pos-border)] text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                      Import Config JSON
+                      <input type="file" accept=".json" onChange={handleImportConfig} className="hidden" />
+                    </label>
                   </div>
                 </div>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <Select
-                label="Font Family"
-                value={draft.tokens.fontFamily}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    tokens: { ...draft.tokens, fontFamily: e.target.value },
-                  })
-                }
-                options={[
-                  { value: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans' },
-                  { value: 'DM Sans', label: 'DM Sans' },
-                  { value: 'Inter', label: 'Inter' },
-                  { value: 'Segoe UI', label: 'Segoe UI' },
-                  { value: 'Roboto', label: 'Roboto' },
-                ]}
-              />
-              <Select
-                label="Font Scale"
-                value={String(draft.tokens.fontSizeScale)}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    tokens: { ...draft.tokens, fontSizeScale: Number(e.target.value) },
-                  })
-                }
-                options={[
-                  { value: '0.9', label: '90% (Compact)' },
-                  { value: '1', label: '100% (Standard)' },
-                  { value: '1.1', label: '110% (Large)' },
-                  { value: '1.2', label: '120% (Accessible)' },
-                ]}
-              />
-              <Input
-                label="Corner Radius (px)"
-                type="number"
-                min="2"
-                max="20"
-                value={draft.tokens.borderRadiusPx}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    tokens: { ...draft.tokens, borderRadiusPx: Number(e.target.value) || 10 },
-                  })
-                }
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={handleExportConfig}>
-                <Download className="w-3.5 h-3.5" />
-                Export Config JSON
-              </Button>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--pos-border)] text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                Import Config JSON
-                <input type="file" accept=".json" onChange={handleImportConfig} className="hidden" />
-              </label>
+              )}
             </div>
           </Card>
 
           <Card className="space-y-3">
-            <h2 className="text-sm font-semibold">Reorder & Toggle Navigation Modules</h2>
-            <div className="space-y-1.5">
-              {draft.moduleOrder.map((mod, idx) => {
-                const isHidden = draft.hiddenModules.includes(mod);
-                return (
-                  <div
-                    key={mod}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg border border-[var(--pos-border)] text-sm"
-                  >
-                    <span className={isHidden ? 'text-[var(--pos-text-muted)] line-through' : ''}>
-                      {MODULE_LABELS[mod]}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveModule(mod, -1)}
-                        className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ChevronUp className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === draft.moduleOrder.length - 1}
-                        onClick={() => moveModule(mod, 1)}
-                        className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ChevronDown className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={mod === 'pos' || mod === 'settings'}
-                        onClick={() => toggleModuleVisibility(mod)}
-                        className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
-                      >
-                        {isHidden ? (
-                          <EyeOff className="w-4 h-4 text-[var(--pos-text-muted)]" />
-                        ) : (
-                          <Eye className="w-4 h-4 text-[var(--pos-primary)]" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Navigation Menu Visibility</h2>
+                <p className="text-xs text-[var(--pos-text-muted)]">
+                  Hide unused sidebar tabs or customize module order ({draft.hiddenModules.length} hidden)
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={showNavCustomizer}
+                onClick={() => setShowNavCustomizer((v) => !v)}
+              >
+                {showNavCustomizer ? 'Done' : 'Customize Menu'}
+              </Button>
             </div>
+
+            {showNavCustomizer && (
+              <div className="space-y-1.5 pt-2 border-t border-[var(--pos-border)]">
+                {draft.moduleOrder.map((mod, idx) => {
+                  const isHidden = draft.hiddenModules.includes(mod);
+                  return (
+                    <div
+                      key={mod}
+                      className="flex items-center justify-between px-3 py-2 rounded-lg border border-[var(--pos-border)] text-sm"
+                    >
+                      <span className={isHidden ? 'text-[var(--pos-text-muted)] line-through' : ''}>
+                        {MODULE_LABELS[mod]}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveModule(mod, -1)}
+                          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ChevronUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === draft.moduleOrder.length - 1}
+                          onClick={() => moveModule(mod, 1)}
+                          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mod === 'pos' || mod === 'settings'}
+                          onClick={() => toggleModuleVisibility(mod)}
+                          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        >
+                          {isHidden ? (
+                            <EyeOff className="w-4 h-4 text-[var(--pos-text-muted)]" />
+                          ) : (
+                            <Eye className="w-4 h-4 text-[var(--pos-primary)]" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </Card>
         </div>
       )}
@@ -996,12 +1048,37 @@ export const SettingsModule: React.FC = () => {
             </div>
           </Card>
 
-          <Card className="space-y-3.5">
+          <Card className="lg:col-span-2 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Globe className="w-4 h-4 text-[var(--pos-primary)]" />
-                <h2 className="text-sm font-semibold">Regional Tax Rates</h2>
+                <div>
+                  <h2 className="text-sm font-semibold">Regional &amp; Category Tax Rules</h2>
+                  <p className="text-xs text-[var(--pos-text-muted)]">
+                    {(draft.taxAndCurrency.regionalTaxRates || []).length} region(s) ·{' '}
+                    {Object.keys(draft.taxAndCurrency.categoryTaxRates || {}).length} category override(s)
+                  </p>
+                </div>
               </div>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={showTaxRules}
+                onClick={() => setShowTaxRules((v) => !v)}
+              >
+                {showTaxRules ? 'Hide Tax Rules' : 'Configure Tax Rules'}
+              </Button>
+            </div>
+          </Card>
+
+          {showTaxRules && (
+            <>
+              <Card className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-[var(--pos-primary)]" />
+                    <h2 className="text-sm font-semibold">Regional Tax Rates</h2>
+                  </div>
               {(draft.taxAndCurrency.regionalTaxRates || []).length === 0 && (
                 <Button variant="outline" size="sm" onClick={handleLoadSampleRegions}>
                   Load Sample Regions
@@ -1184,7 +1261,9 @@ export const SettingsModule: React.FC = () => {
                 );
               })}
             </div>
-          </Card>
+              </Card>
+            </>
+          )}
         </div>
       )}
 

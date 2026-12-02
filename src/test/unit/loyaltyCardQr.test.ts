@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEMO_CUSTOMERS, DEMO_SERVICES } from '../../shared/defaults.ts';
+import { DEMO_CUSTOMERS, DEMO_INVENTORY, DEMO_SERVICES } from '../../shared/defaults.ts';
 import {
   buildLoyaltyMemberCode,
   encodeLoyaltyCardQrPayload,
@@ -55,16 +55,28 @@ describe('loyaltyCardQr codec and matching', () => {
     });
   });
 
-  it('returns null when QR payload does not match any customer and resolves service SKU scans', () => {
+  it('returns null when QR payload does not match any customer and resolves service SKU & product barcode scans', () => {
     const miss = matchCustomerFromQrScan('PRINTSHOP-LOYALTY:unknown-member', DEMO_CUSTOMERS);
     expect(miss.customer).toBeNull();
     expect(miss.matchedBy).toBeNull();
 
     const firstService = DEMO_SERVICES[0];
     expect(matchServiceFromScan(firstService.sku, DEMO_SERVICES)?.id).toBe(firstService.id);
+    expect(matchServiceFromScan(firstService.barcode || '', DEMO_SERVICES)?.id).toBe(firstService.id);
+    expect(
+      matchServiceFromScan(`barcode:${firstService.barcode}`, DEMO_SERVICES)?.id,
+    ).toBe(firstService.id);
+    expect(
+      matchServiceFromScan(JSON.stringify({ barcode: firstService.barcode }), DEMO_SERVICES)?.id,
+    ).toBe(firstService.id);
     expect(
       matchServiceFromScan(JSON.stringify({ sku: firstService.sku }), DEMO_SERVICES)?.id,
     ).toBe(firstService.id);
-    expect(matchServiceFromScan('NON-EXISTENT-SKU', DEMO_SERVICES)).toBeNull();
+
+    // Linked finished-product inventory barcode fallback
+    expect(matchServiceFromScan('480001001005', DEMO_SERVICES, DEMO_INVENTORY)?.id).toBe(
+      'srv-id-lace',
+    );
+    expect(matchServiceFromScan('NON-EXISTENT-SKU', DEMO_SERVICES, DEMO_INVENTORY)).toBeNull();
   });
 });

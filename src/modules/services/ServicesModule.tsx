@@ -104,6 +104,7 @@ export const ServicesModule: React.FC = () => {
           !q ||
           s.name.toLowerCase().includes(q) ||
           s.sku.toLowerCase().includes(q) ||
+          (s.barcode || '').toLowerCase().includes(q) ||
           s.description.toLowerCase().includes(q) ||
           s.pricingMethod.replace(/_/g, ' ').toLowerCase().includes(q),
       );
@@ -273,7 +274,9 @@ export const ServicesModule: React.FC = () => {
                         {s.isFavorite && <Star className="w-3 h-3 text-[#D97706] fill-current shrink-0" />}
                       </div>
                       <div className="text-[11px] text-[var(--pos-text-muted)] truncate">
-                        {s.sku} · {categories.find((c) => c.id === s.categoryId)?.name || 'Uncategorized'} ·{' '}
+                        {s.sku}
+                        {s.barcode ? ` · ${s.barcode}` : ''} ·{' '}
+                        {categories.find((c) => c.id === s.categoryId)?.name || 'Uncategorized'} ·{' '}
                         {describeServiceRules(s)}
                       </div>
                     </div>

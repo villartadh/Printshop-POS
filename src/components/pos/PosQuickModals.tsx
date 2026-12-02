@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
-import { QrCode } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, QrCode, ScanBarcode, ShoppingCart } from 'lucide-react';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import type { TaxAndCurrencyConfig, Transaction } from '../../shared/types.ts';
 import { Button, Input, Select } from '../ui/Primitives.tsx';
 import { EmptyState, Modal } from '../ui/Overlays.tsx';
 import { Html5BarcodeScanner, playBarcodeBeep } from '../inventory/Html5BarcodeScanner.tsx';
+
+export interface PosScanEntry {
+  id: string;
+  code: string;
+  matched: boolean;
+  kind: 'service' | 'customer' | 'unknown';
+  label: string;
+  detail?: string;
+  requiresConfiguration?: boolean;
+  scannedAt: string;
+}
 
 interface PosQuickModalsProps {
   taxCurrency: TaxAndCurrencyConfig;
@@ -44,6 +55,18 @@ interface PosQuickModalsProps {
   searchQuery: string;
   onChangeSearchQuery: (val: string) => void;
   onScanCode: (code: string) => boolean;
+  onScanCodeDetailed?: (code: string) => {
+    matched: boolean;
+    kind: 'service' | 'customer' | 'unknown';
+    label: string;
+    detail?: string;
+    requiresConfiguration?: boolean;
+  };
+  defaultContinuousScan?: boolean;
+  scannerMode?: 'barcode' | 'loyalty';
+  cartItemCount?: number;
+  cartTotal?: number;
+  onProceedToCheckout?: () => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -80,17 +103,68 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
   searchQuery,
   onChangeSearchQuery,
   onScanCode,
+  onScanCodeDetailed,
+  defaultContinuousScan = false,
+  scannerMode = 'barcode',
+  cartItemCount = 0,
+  cartTotal = 0,
+  onProceedToCheckout,
   onNotify,
 }) => {
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [continuousScan, setContinuousScan] = useState(defaultContinuousScan);
+  const [scanHistory, setScanHistory] = useState<PosScanEntry[]>([]);
+
+  useEffect(() => {
+    if (scannerOpen) {
+      setContinuousScan(defaultContinuousScan);
+      setScanHistory([]);
+    }
+  }, [scannerOpen, defaultContinuousScan]);
 
   const handleResolvedScan = (decodedText: string) => {
-    const matched = onScanCode(decodedText);
+    const trimmed = decodedText.trim();
+    if (!trimmed) return;
+
+    const detailed: {
+      matched: boolean;
+      kind: 'service' | 'customer' | 'unknown';
+      label: string;
+      detail?: string;
+      requiresConfiguration?: boolean;
+    } = onScanCodeDetailed
+      ? onScanCodeDetailed(trimmed)
+      : (() => {
+          const matched = onScanCode(trimmed);
+          return {
+            matched,
+            kind: matched ? 'service' : 'unknown',
+            label: matched ? trimmed : `Unrecognized code "${trimmed}"`,
+          };
+        })();
+
     if (soundEnabled) {
-      playBarcodeBeep(matched);
+      playBarcodeBeep(detailed.matched);
     }
-    if (matched) {
-      onCloseScanner();
+
+    setScanHistory((prev) => [
+      {
+        id: `scan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        code: trimmed,
+        matched: detailed.matched,
+        kind: detailed.kind,
+        label: detailed.label,
+        detail: detailed.detail,
+        requiresConfiguration: detailed.requiresConfiguration,
+        scannedAt: new Date().toISOString(),
+      },
+      ...prev.slice(0, 9),
+    ]);
+
+    if (detailed.matched) {
+      if (detailed.requiresConfiguration || !continuousScan) {
+        onCloseScanner();
+      }
     }
   };
 
@@ -249,21 +323,58 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
       <Modal
         open={scannerOpen}
         onClose={onCloseScanner}
-        title="QR & Barcode Scanner"
-        subtitle="Scan a customer's Loyalty Card QR to link their profile, or scan a product SKU / barcode"
+        title={scannerMode === 'loyalty' ? 'Scan Loyalty Card QR' : 'Camera Barcode Checkout'}
+        subtitle={
+          scannerMode === 'loyalty'
+            ? "Scan a customer's Loyalty Card QR to link their profile, or enter a product barcode"
+            : 'Scan product barcodes directly into the cart, or scan a Loyalty Card QR'
+        }
         maxWidth="md"
         footer={
-          <div className="w-full flex items-center justify-between gap-2">
-            <span className="text-xs text-[var(--pos-text-muted)]">
-              Supports Loyalty QR cards &amp; service SKU barcodes
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-mono-num text-[var(--pos-text-muted)]">
+              {cartItemCount > 0
+                ? `Cart: ${cartItemCount} line(s) · ${formatCurrency(cartTotal, taxCurrency)}`
+                : 'Supports EAN-13, UPC-A, Code 128 & Loyalty QR'}
             </span>
-            <Button type="button" variant="secondary" size="sm" onClick={onCloseScanner}>
-              Close
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={onCloseScanner}>
+                Close
+              </Button>
+              {onProceedToCheckout && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={cartItemCount === 0}
+                  onClick={() => {
+                    onCloseScanner();
+                    onProceedToCheckout();
+                  }}
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  Checkout{cartItemCount > 0 ? ` (${cartItemCount})` : ''}
+                </Button>
+              )}
+            </div>
           </div>
         }
       >
         <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)]/50">
+            <label className="flex items-center gap-2 text-xs font-medium text-[var(--pos-text)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={continuousScan}
+                onChange={(e) => setContinuousScan(e.target.checked)}
+                className="h-4 w-4 accent-[var(--pos-primary)]"
+              />
+              <span>Keep camera open for multi-item scanning</span>
+            </label>
+            <span className="text-[11px] text-[var(--pos-text-muted)]">
+              {continuousScan ? 'Rapid entry mode' : 'Closes on first match'}
+            </span>
+          </div>
+
           <Html5BarcodeScanner
             active={scannerOpen}
             compact
@@ -273,6 +384,45 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
             onScan={(decodedText) => handleResolvedScan(decodedText)}
             onError={(msg) => onNotify?.(msg, 'error')}
           >
+            {scanHistory.length > 0 && (
+              <div className="pt-2 border-t border-[var(--pos-border)] space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-[var(--pos-text-muted)]">
+                  <span>Recent Scans ({scanHistory.length})</span>
+                  <button
+                    type="button"
+                    onClick={() => setScanHistory([])}
+                    className="text-[var(--pos-primary)] hover:underline cursor-pointer normal-case font-medium"
+                  >
+                    Clear log
+                  </button>
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1">
+                  {scanHistory.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={`px-2.5 py-1.5 rounded-md border text-xs flex items-center justify-between gap-2 ${
+                        entry.matched
+                          ? 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[var(--pos-text)]'
+                          : 'border-[#D97706]/30 bg-[#D97706]/5 text-[var(--pos-text)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {entry.matched ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                        ) : (
+                          <ScanBarcode className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                        )}
+                        <span className="font-medium truncate">{entry.label}</span>
+                      </div>
+                      <span className="text-[11px] font-mono-num text-[var(--pos-text-muted)] shrink-0">
+                        {entry.detail || entry.code}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -283,7 +433,7 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
             >
               <Input
                 label="Manual / USB Scanner Input"
-                placeholder="Scan or enter Loyalty QR payload or SKU (e.g. PRT-BW-01)..."
+                placeholder="Scan or enter barcode (e.g. 480100200103), SKU, or Loyalty QR..."
                 autoFocus
                 className="font-mono-num"
                 value={searchQuery}

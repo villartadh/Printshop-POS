@@ -586,6 +586,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     void getOutboxMutations().then(setOutbox);
     void refreshOfflineDbStatus();
     return subscribeOfflineDbChanges(() => {
+      void getOutboxMutations().then(setOutbox);
       void refreshOfflineDbStatus();
     });
   }, [refreshAuthStatus, refreshOfflineDbStatus]);

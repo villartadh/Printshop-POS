@@ -8,6 +8,7 @@ import {
   Monitor,
   Printer,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Tablet,
 } from 'lucide-react';
@@ -31,7 +32,7 @@ interface TopUtilityBarProps {
 
 const DENSITY_OPTIONS: Array<{ id: InterfaceDensity; label: string; title: string }> = [
   { id: 'compact', label: 'Compact', title: 'Compact UI density' },
-  { id: 'comfortable', label: 'Std', title: 'Comfortable standard UI density' },
+  { id: 'comfortable', label: 'Standard', title: 'Comfortable standard UI density' },
   { id: 'touch', label: 'Touch', title: 'Touch-friendly large hit targets' },
 ];
 
@@ -53,8 +54,8 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
     setIsLocked,
   } = useApp();
 
-  const [printerMenuOpen, setPrinterMenuOpen] = useState(false);
-  const printerPopoverRef = useRef<HTMLDivElement>(null);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const workspacePopoverRef = useRef<HTMLDivElement>(null);
 
   const caps = useMemo(() => detectHardwareCapabilities(), []);
   const printerReady = caps.browserPrintSupported;
@@ -62,14 +63,14 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
     Number(caps.webUsbSupported) + Number(caps.webSerialSupported) + Number(caps.webBluetoothSupported);
 
   useEffect(() => {
-    if (!printerMenuOpen) return;
+    if (!workspaceMenuOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
-      if (printerPopoverRef.current && !printerPopoverRef.current.contains(e.target as Node)) {
-        setPrinterMenuOpen(false);
+      if (workspacePopoverRef.current && !workspacePopoverRef.current.contains(e.target as Node)) {
+        setWorkspaceMenuOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPrinterMenuOpen(false);
+      if (e.key === 'Escape') setWorkspaceMenuOpen(false);
     };
     window.addEventListener('mousedown', handleClickOutside);
     window.addEventListener('keydown', handleEsc);
@@ -77,7 +78,7 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
       window.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [printerMenuOpen]);
+  }, [workspaceMenuOpen]);
 
   const moduleMeta = MODULE_META[activeModule];
 
@@ -111,7 +112,7 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
               {moduleMeta.label}
             </h1>
             {layoutTier === 'desktop' && (
-              <span className="hidden lg:inline text-xs text-[var(--pos-text-muted)] truncate">
+              <span className="hidden xl:inline text-xs text-[var(--pos-text-muted)] truncate">
                 · {settings.branding.businessName}
               </span>
             )}
@@ -138,7 +139,7 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
         </button>
       )}
 
-      {/* Right Utility Zone */}
+      {/* Right Utility Zone — streamlined to essential status & quick controls */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {layoutTier === 'mobile' && (
           <button
@@ -152,151 +153,9 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
           </button>
         )}
 
-        {/* Offline Database & Server Sync Status Indicator */}
         <SyncStatusIndicator />
 
-        {/* Inventory Minimum-Threshold & Stock Alert Notification Center */}
         <NotificationCenter />
-
-        {/* Printer & Hardware Readiness Indicator (Desktop/Tablet) */}
-        {layoutTier !== 'mobile' && (
-          <div className="relative" ref={printerPopoverRef}>
-            <button
-              type="button"
-              onClick={() => setPrinterMenuOpen((v) => !v)}
-              aria-expanded={printerMenuOpen}
-              aria-label="Printer and peripheral readiness"
-              title="Printer & Hardware Status"
-              className="h-9 px-2.5 rounded-lg border border-[var(--pos-border)] flex items-center gap-1.5 text-xs font-medium text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Printer
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  printerReady ? 'text-[var(--pos-success)]' : 'text-[var(--pos-warning)]'
-                }`}
-              />
-              <span className="hidden md:inline">
-                {printerReady ? 'Printer Ready' : 'Check Printer'}
-              </span>
-            </button>
-
-            {printerMenuOpen && (
-              <div
-                style={{ borderRadius: 'var(--pos-radius)' }}
-                className="absolute right-0 mt-1.5 w-64 bg-[var(--pos-surface)] border border-[var(--pos-border)] shadow-lg p-3 z-40 space-y-2.5 text-xs"
-              >
-                <div className="flex items-center justify-between border-b border-[var(--pos-border)] pb-2">
-                  <span className="font-semibold text-[var(--pos-text)]">Hardware Readiness</span>
-                  <span className="text-[var(--pos-text-muted)] font-mono-num">
-                    {settings.receiptTemplate.defaultPaperSize}
-                  </span>
-                </div>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[var(--pos-text-muted)]">System Spooler Print</span>
-                    <span
-                      className={
-                        printerReady
-                          ? 'text-[var(--pos-success)] font-medium'
-                          : 'text-[var(--pos-error)] font-medium'
-                      }
-                    >
-                      {printerReady ? 'Ready' : 'Unavailable'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[var(--pos-text-muted)]">Direct USB / Serial / BT</span>
-                    <span className="font-mono-num text-[var(--pos-text)]">
-                      {directHardwareCount}/3 APIs
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[var(--pos-text-muted)]">Barcode Scanner</span>
-                    <span className="text-[var(--pos-text)]">
-                      {caps.barcodeDetectorSupported ? 'Native + Wedge' : 'Keyboard Wedge'}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPrinterMenuOpen(false);
-                    onOpenDevices();
-                  }}
-                  style={{ borderRadius: 'var(--pos-radius)' }}
-                  className="w-full h-8 bg-[var(--pos-primary)] text-white font-medium hover:opacity-95 transition-opacity cursor-pointer"
-                >
-                  Open Printers & Devices
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Interface Density Switcher (Desktop/Web) */}
-        {layoutTier === 'desktop' && (
-          <div
-            role="group"
-            aria-label="Interface density"
-            className="hidden md:flex items-center border border-[var(--pos-border)] rounded-lg p-0.5 bg-[var(--pos-bg)] shrink-0"
-          >
-            {DENSITY_OPTIONS.map((opt) => {
-              const active = settings.density === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setDensity(opt.id)}
-                  title={opt.title}
-                  aria-pressed={active}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
-                      : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Adaptive Platform Preview Switcher (Desktop Utility) */}
-        {windowWidth >= 1200 && (
-          <div className="hidden 2xl:flex items-center border border-[var(--pos-border)] rounded-lg p-0.5 bg-[var(--pos-bg)] shrink-0">
-            {(
-              [
-                { id: 'auto', label: 'Auto', icon: Monitor },
-                { id: 'windows', label: 'Win', icon: Briefcase },
-                { id: 'tablet', label: 'Tab', icon: Tablet },
-                { id: 'mobile', label: 'Mob', icon: Smartphone },
-              ] as Array<{
-                id: PlatformPreviewMode;
-                label: string;
-                icon: React.FC<{ className?: string }>;
-              }>
-            ).map((mode) => {
-              const Icon = mode.icon;
-              const active = platformPreview === mode.id;
-              return (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() => setPlatformPreview(mode.id)}
-                  title={`Preview ${mode.label} layout`}
-                  className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
-                      : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
-                  }`}
-                >
-                  <Icon className="w-3 h-3 shrink-0" />
-                  <span>{mode.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         <PWAInstallButton compact={layoutTier === 'mobile'} />
 
@@ -321,20 +180,175 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
           showLabels={windowWidth >= 1360}
         />
 
-        {layoutTier === 'desktop' && activeModule === 'pos' && (
-          <button
-            type="button"
-            onClick={() => setFullScreenCashier(!fullScreenCashier)}
-            title={fullScreenCashier ? 'Exit Full-Screen Cashier' : 'Full-Screen Cashier Mode'}
-            aria-label={fullScreenCashier ? 'Exit Full-Screen Cashier' : 'Full-Screen Cashier Mode'}
-            className="h-9 w-9 rounded-lg border border-[var(--pos-border)] flex items-center justify-center text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-          >
-            {fullScreenCashier ? (
-              <Minimize2 className="w-4 h-4" />
-            ) : (
-              <Maximize2 className="w-4 h-4" />
+        {/* Combined Display & Hardware Options Popover (Desktop/Tablet) */}
+        {layoutTier !== 'mobile' && (
+          <div className="relative" ref={workspacePopoverRef}>
+            <button
+              type="button"
+              onClick={() => setWorkspaceMenuOpen((v) => !v)}
+              aria-expanded={workspaceMenuOpen}
+              aria-label="Display and hardware options"
+              title="Display & Hardware Options"
+              className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                workspaceMenuOpen
+                  ? 'border-[var(--pos-primary)] bg-[var(--pos-primary)]/10 text-[var(--pos-primary)]'
+                  : 'border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">Display</span>
+            </button>
+
+            {workspaceMenuOpen && (
+              <div
+                role="dialog"
+                aria-label="Display and hardware options"
+                style={{ borderRadius: 'var(--pos-radius)' }}
+                className="absolute right-0 mt-1.5 w-72 bg-[var(--pos-surface)] border border-[var(--pos-border)] shadow-lg p-3.5 z-40 space-y-3.5 text-xs"
+              >
+                {/* Interface Density */}
+                <div className="space-y-1.5">
+                  <div className="font-semibold text-[var(--pos-text)]">Spacing &amp; Touch Size</div>
+                  <div
+                    role="group"
+                    aria-label="Interface density"
+                    className="grid grid-cols-3 gap-1 border border-[var(--pos-border)] rounded-lg p-0.5 bg-[var(--pos-bg)]"
+                  >
+                    {DENSITY_OPTIONS.map((opt) => {
+                      const active = settings.density === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDensity(opt.id)}
+                          title={opt.title}
+                          aria-pressed={active}
+                          className={`px-2 py-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                              : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Full-Screen POS Cashier Toggle */}
+                {layoutTier === 'desktop' && activeModule === 'pos' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFullScreenCashier(!fullScreenCashier);
+                      setWorkspaceMenuOpen(false);
+                    }}
+                    style={{ borderRadius: 'var(--pos-radius)' }}
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--pos-border)] flex items-center justify-between text-xs font-medium text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <span>
+                      {fullScreenCashier ? 'Exit Full-Screen Cashier' : 'Full-Screen Cashier Mode'}
+                    </span>
+                    {fullScreenCashier ? (
+                      <Minimize2 className="w-3.5 h-3.5 text-[var(--pos-text-muted)]" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5 text-[var(--pos-text-muted)]" />
+                    )}
+                  </button>
+                )}
+
+                {/* Hardware & Printer Readiness */}
+                <div className="pt-2.5 border-t border-[var(--pos-border)] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[var(--pos-text)]">Printer &amp; Scanner</span>
+                    <span
+                      className={
+                        printerReady
+                          ? 'text-[var(--pos-success)] font-medium'
+                          : 'text-[var(--pos-warning)] font-medium'
+                      }
+                    >
+                      {printerReady ? 'Ready' : 'Check Printer'}
+                    </span>
+                  </div>
+                  <div className="space-y-1 text-[11px] text-[var(--pos-text-muted)]">
+                    <div className="flex items-center justify-between">
+                      <span>Receipt Paper</span>
+                      <span className="font-mono-num text-[var(--pos-text)]">
+                        {settings.receiptTemplate.defaultPaperSize}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>USB / Serial / BT</span>
+                      <span className="font-mono-num text-[var(--pos-text)]">
+                        {directHardwareCount}/3 APIs
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Barcode Scanner</span>
+                      <span className="text-[var(--pos-text)]">
+                        {caps.barcodeDetectorSupported ? 'Camera + Wedge' : 'Keyboard Wedge'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onOpenDevices();
+                    }}
+                    style={{ borderRadius: 'var(--pos-radius)' }}
+                    className="w-full h-8 border border-[var(--pos-border)] text-[var(--pos-text)] font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    Open Printers &amp; Devices
+                  </button>
+                </div>
+
+                {/* Screen Size Preview (Advanced) */}
+                {windowWidth >= 1200 && (
+                  <div className="pt-2.5 border-t border-[var(--pos-border)] space-y-1.5">
+                    <div className="text-[11px] font-medium text-[var(--pos-text-muted)]">
+                      Preview Layout Size
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 border border-[var(--pos-border)] rounded-lg p-0.5 bg-[var(--pos-bg)]">
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto', icon: Monitor },
+                          { id: 'windows', label: 'Win', icon: Briefcase },
+                          { id: 'tablet', label: 'Tab', icon: Tablet },
+                          { id: 'mobile', label: 'Mob', icon: Smartphone },
+                        ] as Array<{
+                          id: PlatformPreviewMode;
+                          label: string;
+                          icon: React.FC<{ className?: string }>;
+                        }>
+                      ).map((mode) => {
+                        const Icon = mode.icon;
+                        const active = platformPreview === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => setPlatformPreview(mode.id)}
+                            title={`Preview ${mode.label} layout`}
+                            className={`px-1.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                                : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                            }`}
+                          >
+                            <Icon className="w-3 h-3 shrink-0" />
+                            <span>{mode.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
-          </button>
+          </div>
         )}
 
         {layoutTier === 'mobile' && (

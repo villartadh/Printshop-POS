@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Award, CheckCircle2, CreditCard, Plus, Trash2 } from 'lucide-react';
+import { Award, CheckCircle2, CreditCard, Plus, ScanBarcode, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
   LOYALTY_REDEEM_VALUE_PER_POINT,
@@ -35,6 +35,7 @@ interface CheckoutModalProps {
   hasLinkedCustomer?: boolean;
   customerAvailablePoints?: number;
   isMobileLayout: boolean;
+  onScanMoreItems?: () => void;
   onCompletePayment: (
     payments: PaymentEntry[],
     allowPartial: boolean,
@@ -56,6 +57,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   hasLinkedCustomer = false,
   customerAvailablePoints = 0,
   isMobileLayout,
+  onScanMoreItems,
   onCompletePayment,
 }) => {
   const { settings, notify } = useApp();
@@ -242,14 +244,29 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           )}
         </div>
-        {paidSoFar > 0 && (
-          <div className="text-right shrink-0">
-            <div className="text-xs text-teal-200">Remaining</div>
-            <div className="text-lg font-semibold font-mono-num">
-              {formatCurrency(remainingBeforeCurrent, taxCurr)}
+        <div className="flex flex-col items-end gap-2 shrink-0">
+          {onScanMoreItems && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onScanMoreItems();
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/25 bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors cursor-pointer"
+            >
+              <ScanBarcode className="w-3.5 h-3.5" />
+              Scan Item
+            </button>
+          )}
+          {paidSoFar > 0 && (
+            <div className="text-right">
+              <div className="text-xs text-teal-200">Remaining</div>
+              <div className="text-lg font-semibold font-mono-num">
+                {formatCurrency(remainingBeforeCurrent, taxCurr)}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {taxCurr.taxEnabled && (regionalTaxRates.length > 0 || taxBreakdown.length > 0) && (

@@ -299,6 +299,7 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
         { name: 'role', type: "'admin' | 'manager' | 'cashier' | 'operator'", required: true, description: 'RBAC role.' },
         { name: 'pin', type: 'string', required: false, description: 'Optional 4–6 digit PIN.' },
         { name: 'email', type: 'string', required: false, description: 'Optional staff email.' },
+        { name: 'customPermissions', type: 'Partial<Record<PermissionKey, boolean>>', required: false, description: 'Optional per-user RBAC permission overrides.' },
       ],
       example: {
         username: 'cashier1',
@@ -331,6 +332,7 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
         { name: 'isActive', type: 'boolean', required: false, description: 'Enable/disable sign-in.' },
         { name: 'newPassword', type: 'string', required: false, description: 'Replacement password (6+ chars).' },
         { name: 'newPin', type: 'string', required: false, description: 'Replacement 4–6 digit PIN or empty string to clear.' },
+        { name: 'customPermissions', type: 'Partial<Record<PermissionKey, boolean>>', required: false, description: 'Optional per-user RBAC permission overrides.' },
       ],
       example: { role: 'manager', isActive: true, newPin: '5678' },
     },
@@ -441,6 +443,7 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
       contentType: 'application/json',
       fields: [
         { name: 'sku', type: 'string', required: true, description: 'Unique SKU code.' },
+        { name: 'barcode', type: 'string', required: false, description: 'Optional scannable EAN/UPC/Code128 barcode.' },
         { name: 'name', type: 'string', required: true, description: 'Service display name.' },
         { name: 'categoryId', type: 'string', required: true, description: 'Existing category ID.' },
         { name: 'pricingMethod', type: 'PricingMethod', required: true, description: 'fixed | per_page | per_sq_ft | tiered_bulk | formula.' },
@@ -491,6 +494,8 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
     requestBody: {
       contentType: 'application/json',
       fields: [
+        { name: 'sku', type: 'string', required: false, description: 'Updated unique SKU code.' },
+        { name: 'barcode', type: 'string', required: false, description: 'Updated scannable barcode.' },
         { name: 'name', type: 'string', required: false, description: 'Updated service name.' },
         { name: 'basePrice', type: 'number', required: false, description: 'Updated base rate.' },
         { name: 'isArchived', type: 'boolean', required: false, description: 'Hide service from POS terminal without deleting history.' },
@@ -609,6 +614,9 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
         { name: 'customerId', type: 'string', required: false, description: 'Linked customer ID.' },
         { name: 'customerReference', type: 'TransactionCustomerReference', required: false, description: 'Structured customer reference (auto-resolved from customerId or walk-in fallback).' },
         { name: 'loyaltyPointsRedeemed', type: 'number', required: false, description: 'Integer loyalty points redeemed to discount the sale total (1 pt = 1.00 currency unit).' },
+        { name: 'taxRegionId', type: 'string', required: false, description: 'Selected regional tax jurisdiction ID applied at checkout.' },
+        { name: 'taxAmount', type: 'number', required: false, description: 'Computed order tax amount.' },
+        { name: 'taxBreakdown', type: 'TaxBreakdownLine[]', required: false, description: 'Per-rate or per-category tax summary lines printed on receipt.' },
       ],
       example: {
         clientMutationId: 'mut_txn_176430001',

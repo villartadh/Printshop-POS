@@ -746,6 +746,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-bw-print',
     sku: 'PRT-BW-01',
+    barcode: '480100200101',
     name: 'B&W Print',
     categoryId: 'cat-print',
     description: 'Crisp monochrome laser document printing',
@@ -795,6 +796,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-color-print',
     sku: 'PRT-CLR-01',
+    barcode: '480100200102',
     name: 'Color Print',
     categoryId: 'cat-print',
     description: 'Vibrant full-color document & presentation print',
@@ -845,6 +847,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-photocopy',
     sku: 'CPY-BW-01',
+    barcode: '480100200103',
     name: 'Photocopy',
     categoryId: 'cat-print',
     description: 'High-speed Xerox copy service',
@@ -871,6 +874,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-rush-id',
     sku: 'PHO-ID-01',
+    barcode: '480100200104',
     name: 'Rush ID',
     categoryId: 'cat-photo',
     description: 'Instant 1x1, 2x2, or Passport ID photo package',
@@ -908,6 +912,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-lamination',
     sku: 'FIN-LAM-01',
+    barcode: '480100200105',
     name: 'Lamination',
     categoryId: 'cat-finishing',
     description: 'Hot thermal pouch lamination',
@@ -945,6 +950,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-soft-binding',
     sku: 'FIN-BND-01',
+    barcode: '480100200106',
     name: 'Soft Binding',
     categoryId: 'cat-finishing',
     description: 'Ring / spiral / thermal soft-cover book binding',
@@ -982,6 +988,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-id-lace',
     sku: 'MRC-IDL-01',
+    barcode: '480100200107',
     name: 'ID Lace',
     categoryId: 'cat-merch',
     description: 'Full-color sublimated ID lanyard with metal hook',
@@ -1021,6 +1028,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-tarpaulin',
     sku: 'SGN-TRP-01',
+    barcode: '480100200108',
     name: 'Tarpaulin',
     categoryId: 'cat-signage',
     description: 'Large-format outdoor tarpaulin banner printing',
@@ -1067,6 +1075,7 @@ export const DEMO_SERVICES: PrintService[] = [
   {
     id: 'srv-photo-print',
     sku: 'PHO-PRT-01',
+    barcode: '480100200109',
     name: 'Photo Print',
     categoryId: 'cat-photo',
     description: 'High-gloss lab-grade photo print',

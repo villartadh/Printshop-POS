@@ -174,4 +174,41 @@ describe('ApiDocsPage UI', () => {
     await user.click(screen.getByRole('button', { name: /Back to App/i }));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it('renders available API routes table parsed from src/server/routes.ts with method, path, and expected JSON body schema', async () => {
+    const { within } = await import('@testing-library/react');
+    const { user } = renderWithProviders(<ApiDocsPage />, {
+      fetchMock: createDocsFetchMock(),
+    });
+
+    const routesSection = await screen.findByRole('region', {
+      name: /Available API routes parsed from src\/server\/routes\.ts/i,
+    });
+    expect(routesSection).toBeInTheDocument();
+    expect(within(routesSection).getByText(/Parsed from src\/server\/routes\.ts/i)).toBeInTheDocument();
+
+    // Switch to dedicated Routes Table view
+    await user.click(screen.getByRole('button', { name: /Routes Table/i }));
+
+    // Verify methods, paths, and expected JSON body schema fields are shown
+    expect(within(routesSection).getByText('/api/services')).toBeInTheDocument();
+    expect(within(routesSection).getByText('/api/transactions')).toBeInTheDocument();
+    expect(within(routesSection).getByText('clientMutationId')).toBeInTheDocument();
+    expect(within(routesSection).getByText('No JSON request body')).toBeInTheDocument();
+
+    // Expand inline JSON Schema preview on POST /api/services
+    const expandButtons = within(routesSection).getAllByRole('button', {
+      name: /View JSON Schema/i,
+    });
+    await user.click(expandButtons[0]);
+    expect(within(routesSection).getByText(/"properties":/i)).toBeInTheDocument();
+
+    // Inspect button jumps back into explorer with endpoint selected and JSON Schema tab available
+    const inspectButtons = within(routesSection).getAllByRole('button', { name: 'Inspect' });
+    await user.click(inspectButtons[1]);
+
+    await screen.findByRole('heading', { name: 'Create dynamic printing service' });
+    await user.click(screen.getByRole('button', { name: /JSON Schema Object/i }));
+    expect(screen.getAllByText(/"required":/i).length).toBeGreaterThan(0);
+  });
 });

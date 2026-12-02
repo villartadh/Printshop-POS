@@ -2,11 +2,15 @@ import type { Router } from 'express';
 import type {
   ApiDocsResponse,
   ApiEndpointDoc,
+  ApiFieldDoc,
+  ApiJsonSchema,
+  ApiJsonSchemaProperty,
   HttpMethod,
 } from '../shared/apiDocsTypes.ts';
 import type { UserRole } from '../shared/types.ts';
 import type { AuthMiddlewareMeta } from './auth.ts';
 import { API_DOCS_CATALOG } from './apiDocsCatalog.ts';
+import { parseRoutesFromFile, type ParsedRouteDefinition } from './routesParser.ts';
 
 interface ExpressRouteLayer {
   handle?: unknown;
@@ -30,7 +34,12 @@ interface DiscoveredRoute {
   path: string;
   authRequired: boolean;
   roles: UserRole[];
+  permission?: string;
   sourceFile: string;
+  sourceLine?: number;
+  parsedFromRoutesTs?: boolean;
+  inferredBodyFields?: ApiFieldDoc[];
+  inferredQueryParams?: ApiFieldDoc[];
 }
 
 const HTTP_METHODS = new Set<HttpMethod>(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
@@ -169,6 +178,64 @@ function collectRoutesFromRouter(
   }
 }
 
+function normalizeSchemaType(fieldType: string): string {
+  const lower = fieldType.toLowerCase();
+  if (lower.includes('[]') || lower.startsWith('array')) return 'array';
+  if (lower.includes('number')) return 'number';
+  if (lower.includes('boolean')) return 'boolean';
+  if (lower.includes('string') || lower.includes('userrole') || lower.includes('method')) {
+    return 'string';
+  }
+  if (lower === 'unknown') return 'any';
+  return 'object';
+}
+
+export function buildJsonSchemaFromFields(
+  fields: ApiFieldDoc[],
+  example?: unknown,
+): ApiJsonSchema {
+  const required: string[] = [];
+  const properties: Record<string, ApiJsonSchemaProperty> = {};
+  const exampleObj =
+    example && typeof example === 'object' && !Array.isArray(example)
+      ? (example as Record<string, unknown>)
+      : undefined;
+
+  for (const field of fields) {
+    if (field.required) {
+      required.push(field.name);
+    }
+    const sampleValue =
+      field.example !== undefined
+        ? field.example
+        : exampleObj && field.name in exampleObj
+          ? exampleObj[field.name]
+          : undefined;
+    properties[field.name] = {
+      type: normalizeSchemaType(field.type),
+      ...(field.description ? { description: field.description } : {}),
+      ...(sampleValue !== undefined ? { example: sampleValue } : {}),
+    };
+  }
+
+  return {
+    type: 'object',
+    required,
+    properties,
+  };
+}
+
+function buildSampleExampleFromFields(fields: ApiFieldDoc[]): Record<string, unknown> {
+  const sample: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (field.type === 'number') sample[field.name] = 0;
+    else if (field.type === 'boolean') sample[field.name] = true;
+    else if (field.type === 'array') sample[field.name] = [];
+    else sample[field.name] = field.example ?? `<${field.name}>`;
+  }
+  return sample;
+}
+
 function buildAutoFallbackSpec(route: DiscoveredRoute) {
   const segments = route.path.split('/').filter(Boolean);
   const pathParams = segments
@@ -181,10 +248,25 @@ function buildAutoFallbackSpec(route: DiscoveredRoute) {
       example: `${seg.slice(1)}_01`,
     }));
 
+  const bodyFields = route.inferredBodyFields || [];
+  const requestBody =
+    bodyFields.length > 0
+      ? {
+          contentType: 'application/json',
+          fields: bodyFields,
+          example: buildSampleExampleFromFields(bodyFields),
+          jsonSchema: buildJsonSchemaFromFields(bodyFields),
+        }
+      : undefined;
+
   return {
     summary: `${route.method} ${route.path}`,
-    description: `Automatically discovered from ${route.sourceFile}.`,
+    description: `Automatically discovered from ${route.sourceFile}${route.sourceLine ? `:${route.sourceLine}` : ''}.`,
     ...(pathParams.length > 0 ? { pathParams } : {}),
+    ...(route.inferredQueryParams && route.inferredQueryParams.length > 0
+      ? { queryParams: route.inferredQueryParams }
+      : {}),
+    ...(requestBody ? { requestBody } : {}),
     responses: [
       {
         status: route.method === 'POST' ? 201 : 200,
@@ -196,7 +278,12 @@ function buildAutoFallbackSpec(route: DiscoveredRoute) {
   };
 }
 
-export function buildApiDocumentation(apiRouter: Router): ApiDocsResponse {
+export function buildApiDocumentation(apiRouter?: Router): ApiDocsResponse {
+  const parsedSource = parseRoutesFromFile('src/server/routes.ts');
+  const parsedByKey = new Map<string, ParsedRouteDefinition>(
+    parsedSource.routes.map((r) => [`${r.method} ${r.path}`, r]),
+  );
+
   const discovered: DiscoveredRoute[] = [
     {
       method: 'GET',
@@ -207,8 +294,46 @@ export function buildApiDocumentation(apiRouter: Router): ApiDocsResponse {
     },
   ];
 
-  const internalStack = (apiRouter as unknown as { stack?: ExpressRouterLayer[] }).stack;
-  collectRoutesFromRouter(internalStack, '', discovered);
+  const runtimeRoutes: DiscoveredRoute[] = [];
+  if (apiRouter) {
+    const internalStack = (apiRouter as unknown as { stack?: ExpressRouterLayer[] }).stack;
+    collectRoutesFromRouter(internalStack, '', runtimeRoutes);
+    for (const rt of runtimeRoutes) {
+      const parsed = parsedByKey.get(`${rt.method} ${rt.path}`);
+      discovered.push({
+        ...rt,
+        sourceFile: parsed?.sourceFile || rt.sourceFile,
+        sourceLine: parsed?.sourceLine,
+        permission: parsed?.permission,
+        parsedFromRoutesTs: Boolean(parsed),
+        inferredBodyFields: parsed?.inferredBodyFields,
+        inferredQueryParams: parsed?.inferredQueryParams,
+      });
+    }
+  }
+
+  const isMainRoutesEntry =
+    !apiRouter || runtimeRoutes.some((rt) => rt.method === 'GET' && rt.path === '/docs');
+
+  if (isMainRoutesEntry) {
+    const seenRuntimeKeys = new Set(discovered.map((r) => `${r.method} ${r.path}`));
+    for (const parsed of parsedSource.routes) {
+      const key = `${parsed.method} ${parsed.path}`;
+      if (seenRuntimeKeys.has(key)) continue;
+      discovered.push({
+        method: parsed.method,
+        path: parsed.path,
+        authRequired: parsed.authRequired,
+        roles: parsed.roles,
+        permission: parsed.permission,
+        sourceFile: parsed.sourceFile,
+        sourceLine: parsed.sourceLine,
+        parsedFromRoutesTs: true,
+        inferredBodyFields: parsed.inferredBodyFields,
+        inferredQueryParams: parsed.inferredQueryParams,
+      });
+    }
+  }
 
   const seen = new Set<string>();
   const endpoints: ApiEndpointDoc[] = [];
@@ -223,6 +348,14 @@ export function buildApiDocumentation(apiRouter: Router): ApiDocsResponse {
     const inferred = inferGroupAndSource(route.path);
     const group = catalogSpec?.group || inferred.group;
 
+    const rawRequestBody = catalogSpec?.requestBody || fallbackSpec.requestBody;
+    const requestBody = rawRequestBody
+      ? {
+          ...rawRequestBody,
+          jsonSchema: buildJsonSchemaFromFields(rawRequestBody.fields, rawRequestBody.example),
+        }
+      : undefined;
+
     endpoints.push({
       id: `${route.method.toLowerCase()}-${route.path.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '')}`,
       method: route.method,
@@ -230,13 +363,16 @@ export function buildApiDocumentation(apiRouter: Router): ApiDocsResponse {
       fullPath: `/api${route.path}`,
       group,
       sourceFile: route.sourceFile,
+      ...(route.sourceLine ? { sourceLine: route.sourceLine } : {}),
+      parsedFromRoutesTs: Boolean(route.parsedFromRoutesTs),
       summary: fallbackSpec.summary,
       description: fallbackSpec.description,
       authRequired: route.authRequired,
       roles: route.roles,
+      ...(route.permission ? { permission: route.permission } : {}),
       pathParams: fallbackSpec.pathParams,
-      queryParams: catalogSpec?.queryParams,
-      requestBody: catalogSpec?.requestBody,
+      queryParams: catalogSpec?.queryParams || fallbackSpec.queryParams,
+      ...(requestBody ? { requestBody } : {}),
       responses: fallbackSpec.responses,
       documented: Boolean(catalogSpec),
     });
@@ -258,6 +394,8 @@ export function buildApiDocumentation(apiRouter: Router): ApiDocsResponse {
     version: '1.0.0',
     basePath: '/api',
     sourceEntry: 'src/server/routes.ts',
+    parsedFiles: parsedSource.parsedFiles,
+    parsedRouteCount: parsedSource.routes.length,
     generatedAt: new Date().toISOString(),
     totalEndpoints: endpoints.length,
     documentedCount: endpoints.filter((e) => e.documented).length,
@@ -316,6 +454,7 @@ export function buildOpenApiSpec(docs: ApiDocsResponse) {
               required: true,
               content: {
                 [ep.requestBody.contentType]: {
+                  ...(ep.requestBody.jsonSchema ? { schema: ep.requestBody.jsonSchema } : {}),
                   example: ep.requestBody.example,
                 },
               },

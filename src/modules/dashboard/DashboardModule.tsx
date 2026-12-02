@@ -10,16 +10,13 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import {
-  computeDailyRevenueSeries,
-  computeDashboardMetrics,
-} from '../../shared/financeModel.ts';
+import { computeDashboardMetrics } from '../../shared/financeModel.ts';
 import { computePredictiveReorderForecasts } from '../../shared/predictiveReorderEngine.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import type { Transaction } from '../../shared/types.ts';
 import { Button, Card, StatusIndicator } from '../../components/ui/Primitives.tsx';
 import { BreakdownBarList } from '../../components/ui/Charts.tsx';
-import { RevenueTrendDashboard } from '../../components/finance/RevenueTrendDashboard.tsx';
+import { SalesOverviewDashboard } from '../../components/finance/SalesOverviewDashboard.tsx';
 import { InventorySupplierChart } from '../../components/dashboard/InventorySupplierChart.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
@@ -27,11 +24,13 @@ import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
 
 export const DashboardModule: React.FC = () => {
   const {
+    session,
     settings,
     transactions,
     printJobs,
     inventory,
     services,
+    categories,
     stockMovements,
     expenses,
     customers,
@@ -72,16 +71,6 @@ export const DashboardModule: React.FC = () => {
         range,
       }),
     [validSales, expenses, customers, printJobs, inventory, range],
-  );
-
-  const dailyTrendSummary = useMemo(
-    () =>
-      computeDailyRevenueSeries({
-        transactions,
-        expenses,
-        days: range === 'week' ? 7 : 30,
-      }),
-    [transactions, expenses, range],
   );
 
   const predictiveForecasts = useMemo(
@@ -127,6 +116,7 @@ export const DashboardModule: React.FC = () => {
   const isVisible = (id: string) => widgets.find((w) => w.id === id)?.visible !== false;
 
   const canModifyInventory = hasPermission ? hasPermission('modify_inventory') : false;
+  const canViewAnalytics = session ? hasPermission('view_analytics') : true;
 
   return (
     <div className="space-y-5">
@@ -137,7 +127,7 @@ export const DashboardModule: React.FC = () => {
             {settings.branding.businessName} Overview
           </h1>
           <p className="text-xs text-[var(--pos-text-muted)]">
-            Live print shop sales, production queue, and inventory health
+            Sales summary, print queue, and stock alerts
           </p>
         </div>
 
@@ -159,33 +149,14 @@ export const DashboardModule: React.FC = () => {
             ))}
           </div>
 
-          {canModifyInventory && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                openReorderRequestModal(
-                  belowMinimumItems.length > 0 ? 'below_minimum' : 'all_low_stock',
-                )
-              }
-              className={
-                hasSimultaneousThresholdBreach
-                  ? 'border-[var(--pos-error)]/40 text-[var(--pos-error)] hover:bg-[var(--pos-error)]/10'
-                  : ''
-              }
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              Generate Reorder List
-              {(belowMinimumItems.length > 0 || metrics.lowStockItems.length > 0) && (
-                <span className="font-mono-num">
-                  ({belowMinimumItems.length > 0 ? belowMinimumItems.length : metrics.lowStockItems.length})
-                </span>
-              )}
-            </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={() => setCustomizeOpen(true)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setCustomizeOpen(true)}
+            title="Show, hide, or reorder dashboard cards"
+          >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Customize
+            <span className="hidden sm:inline">Customize</span>
           </Button>
           <Button size="sm" onClick={() => setActiveModule('pos')}>
             Quick Sale
@@ -284,22 +255,22 @@ export const DashboardModule: React.FC = () => {
         if (widget.id === 'sales_trend') {
           return (
             <Card key={widget.id}>
-              <RevenueTrendDashboard
-                summary={dailyTrendSummary}
+              <SalesOverviewDashboard
+                transactions={transactions}
+                services={services}
+                categories={categories}
+                expenses={expenses}
                 taxCurrency={taxCurr}
-                compactHeader
-                title={
-                  range === 'week'
-                    ? '7-Day Revenue & Cash Flow Trends'
-                    : '30-Day Revenue & Cash Flow Trends'
-                }
+                defaultWindowDays={range === 'week' ? 7 : 30}
+                canViewAnalytics={canViewAnalytics}
+                showTopServices={isVisible('top_services')}
                 onOpenPos={() => setActiveModule('pos')}
               />
             </Card>
           );
         }
 
-        if (widget.id === 'top_services' && isVisible('top_services')) {
+        if (widget.id === 'top_services' && isVisible('top_services') && !isVisible('sales_trend')) {
           return (
             <div key={widget.id} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card>
@@ -321,7 +292,7 @@ export const DashboardModule: React.FC = () => {
           );
         }
 
-        if (widget.id === 'payment_breakdown' && !isVisible('top_services')) {
+        if (widget.id === 'payment_breakdown' && (isVisible('sales_trend') || !isVisible('top_services'))) {
           return (
             <Card key={widget.id}>
               <h2 className="text-sm font-semibold text-[var(--pos-text)] mb-3">
