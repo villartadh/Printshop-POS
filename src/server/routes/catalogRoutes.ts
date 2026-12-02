@@ -1,12 +1,15 @@
 import express from 'express';
 import { db, writeAuditLog } from '../db.ts';
 import {
+  getRolePermissionsFromDb,
   requireAuth,
-  requireRole,
+  requirePermission,
   sanitizeUser,
+  userHasPermission,
   type AuthenticatedRequest,
   type UserRow,
 } from '../auth.ts';
+import { mergeRolePermissions } from '../../shared/permissions.ts';
 import {
   genId,
   mapInventoryItemRow,
@@ -215,14 +218,32 @@ catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
 catalogRouter.put(
   '/settings',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_settings', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const incoming = req.body as AppSettings;
     if (!incoming || !incoming.branding || !incoming.tokens) {
       return res.status(400).json({ error: 'Invalid settings payload.' });
     }
+
+    const existingPermissions = getRolePermissionsFromDb();
+    const canManageUsers = userHasPermission(req.authUser, 'manage_users');
+    const incomingPermissions = incoming.rolePermissions
+      ? mergeRolePermissions(incoming.rolePermissions)
+      : existingPermissions;
+    if (
+      incoming.rolePermissions &&
+      !canManageUsers &&
+      JSON.stringify(incomingPermissions) !== JSON.stringify(existingPermissions)
+    ) {
+      return res.status(403).json({
+        error: 'Only the owner or users with Staff & Permissions access can modify role permissions.',
+        requiredPermission: 'manage_users',
+      });
+    }
+
     const updated: AppSettings = {
       ...incoming,
+      rolePermissions: canManageUsers ? incomingPermissions : existingPermissions,
       updatedAt: new Date().toISOString(),
     };
     db.prepare(
@@ -235,7 +256,7 @@ catalogRouter.put(
       'SETTINGS_UPDATED',
       'app_settings',
       'app_settings',
-      'Updated business branding, layout, and system settings',
+      'Updated business branding, tax, permissions, and system settings',
     );
     return res.json(updated);
   },
@@ -244,7 +265,7 @@ catalogRouter.put(
 catalogRouter.post(
   '/categories',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const { name, sortOrder } = req.body || {};
     if (!name || !String(name).trim()) {
@@ -268,7 +289,7 @@ catalogRouter.post(
 catalogRouter.delete(
   '/categories/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     db.prepare('DELETE FROM categories WHERE id = ?').run(String(req.params.id));
     res.json({ ok: true });
@@ -278,7 +299,7 @@ catalogRouter.delete(
 catalogRouter.post(
   '/services',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<PrintService>;
     const validation = normalizeAndValidateServicePayload(body);
@@ -353,7 +374,7 @@ catalogRouter.post(
 catalogRouter.put(
   '/services/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existingRow = db.prepare('SELECT * FROM services WHERE id = ?').get(id) as
@@ -441,7 +462,7 @@ catalogRouter.put(
 catalogRouter.post(
   '/services/:id/duplicate',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const sourceId = String(req.params.id);
     const sourceRow = db.prepare('SELECT * FROM services WHERE id = ?').get(sourceId) as
@@ -537,7 +558,7 @@ catalogRouter.post(
 catalogRouter.delete(
   '/services/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT id, name FROM services WHERE id = ?').get(id) as

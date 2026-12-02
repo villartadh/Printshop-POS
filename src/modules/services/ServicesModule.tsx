@@ -37,12 +37,12 @@ export const ServicesModule: React.FC = () => {
     saveService,
     duplicateService,
     deleteService,
-    session,
+    hasPermission,
     notify,
   } = useApp();
 
   const taxCurr = settings.taxAndCurrency;
-  const canEdit = session?.user.role === 'admin' || session?.user.role === 'manager';
+  const canEdit = hasPermission ? hasPermission('manage_services') : false;
 
   const [tab, setTab] = useState<'services' | 'categories'>('services');
   const [search, setSearch] = useState('');

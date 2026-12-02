@@ -64,6 +64,7 @@ export const InventoryModule: React.FC = () => {
     setActiveModule,
     openAlertSettingsModal,
     activeCriticalSystemAlerts,
+    hasPermission,
     notify,
   } = useApp();
 
@@ -79,8 +80,8 @@ export const InventoryModule: React.FC = () => {
   } = inventoryState;
 
   const taxCurr = settings.taxAndCurrency;
-  const canEditCatalog =
-    session?.user.role === 'admin' || session?.user.role === 'manager';
+  const canEditCatalog = hasPermission ? hasPermission('modify_inventory') : false;
+  const canConfigureAlerts = hasPermission ? hasPermission('manage_settings') : false;
 
   // View & Filter state
   const [tab, setTab] = useState<InventoryTab>('items');
@@ -100,6 +101,7 @@ export const InventoryModule: React.FC = () => {
   const [labelPrintTargets, setLabelPrintTargets] = useState<InventoryItem[] | null>(null);
   const [supplierCsvOpen, setSupplierCsvOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [prefillBarcode, setPrefillBarcode] = useState<string | undefined>(undefined);
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -223,11 +225,13 @@ export const InventoryModule: React.FC = () => {
 
   const openNewItemModal = () => {
     setEditingItem(null);
+    setPrefillBarcode(undefined);
     setItemModalOpen(true);
   };
 
   const openEditItemModal = (item: InventoryItem) => {
     setEditingItem(item);
+    setPrefillBarcode(undefined);
     setItemModalOpen(true);
   };
 
@@ -348,38 +352,44 @@ export const InventoryModule: React.FC = () => {
             <RefreshCw className={`w-3.5 h-3.5 ${loadingInventory ? 'animate-spin' : ''}`} />
             {loadingInventory ? 'Refreshing...' : 'Refresh'}
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            onClick={() => setScannerOpen(true)}
-          >
-            <ScanBarcode className="w-3.5 h-3.5" />
-            Scan &amp; Receive
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            onClick={openAlertSettingsModal}
-          >
-            <BellRing className="w-3.5 h-3.5" />
-            Off-Hours Alerts
-            {activeCriticalSystemAlerts.length > 0 && (
-              <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded bg-[var(--pos-error)] text-white leading-none">
-                {activeCriticalSystemAlerts.length}
-              </span>
-            )}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            onClick={() => setActiveModule('suppliers')}
-          >
-            <Truck className="w-3.5 h-3.5" />
-            Suppliers
-          </Button>
+          {canEditCatalog && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={() => setScannerOpen(true)}
+            >
+              <ScanBarcode className="w-3.5 h-3.5" />
+              Scan &amp; Receive
+            </Button>
+          )}
+          {canConfigureAlerts && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={openAlertSettingsModal}
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              Off-Hours Alerts
+              {activeCriticalSystemAlerts.length > 0 && (
+                <span className="ml-1 px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded bg-[var(--pos-error)] text-white leading-none">
+                  {activeCriticalSystemAlerts.length}
+                </span>
+              )}
+            </Button>
+          )}
+          {canEditCatalog && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={() => setActiveModule('suppliers')}
+            >
+              <Truck className="w-3.5 h-3.5" />
+              Suppliers
+            </Button>
+          )}
           {canEditCatalog && (
             <>
               <Button
@@ -399,6 +409,15 @@ export const InventoryModule: React.FC = () => {
           )}
         </div>
       </div>
+
+      {!canEditCatalog && (
+        <div
+          style={{ borderRadius: 'var(--pos-radius)' }}
+          className="px-3.5 py-2 text-xs text-[var(--pos-text-muted)] bg-[var(--pos-bg)] border border-[var(--pos-border)]"
+        >
+          Read-only view · Your current role ({session?.user.role || 'staff'}) cannot modify stock levels or inventory records.
+        </div>
+      )}
 
       {inventoryError && (
         <div
@@ -744,8 +763,10 @@ export const InventoryModule: React.FC = () => {
         onClose={() => {
           setItemModalOpen(false);
           setEditingItem(null);
+          setPrefillBarcode(undefined);
         }}
         item={editingItem}
+        initialBarcode={prefillBarcode}
         existingItems={inventory}
         supplyCategories={supplyCategories}
         currencySymbol={taxCurr.currencySymbol}
@@ -780,6 +801,12 @@ export const InventoryModule: React.FC = () => {
         canEditCatalog={canEditCatalog}
         onAdjustStock={trackStockChange}
         onAssignBarcode={(itemId, barcode) => updateInventoryItem(itemId, { barcode })}
+        onCreateItemWithBarcode={(barcode) => {
+          setScannerOpen(false);
+          setEditingItem(null);
+          setPrefillBarcode(barcode);
+          setItemModalOpen(true);
+        }}
         onNotify={notify}
       />
 

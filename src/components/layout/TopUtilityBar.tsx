@@ -1,26 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Briefcase,
+  HelpCircle,
   Lock,
   Maximize2,
   Minimize2,
   Monitor,
-  Moon,
   Printer,
-  RefreshCw,
   Search,
   Smartphone,
-  Sun,
   Tablet,
-  WifiOff,
 } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext.tsx';
 import { useApp } from '../../context/AppContext.tsx';
 import { detectHardwareCapabilities } from '../../services/hardwareService.ts';
 import type { InterfaceDensity, ModuleId, PlatformPreviewMode } from '../../shared/types.ts';
 import { PWAInstallButton } from '../ui/PWAInstallButton.tsx';
+import { ThemeSwitcher } from '../ui/ThemeSwitcher.tsx';
 import { MODULE_META } from './navigationMeta.ts';
 import { NotificationCenter } from './NotificationCenter.tsx';
+import { SyncStatusIndicator } from './SyncStatusIndicator.tsx';
 
 interface TopUtilityBarProps {
   layoutTier: 'desktop' | 'tablet' | 'mobile';
@@ -43,17 +42,15 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
   onOpenSearch,
   onOpenDevices,
 }) => {
-  const { settings, setThemeMode, setDensity } = useAppState();
+  const { settings, setDensity } = useAppState();
   const {
     platformPreview,
     setPlatformPreview,
     fullScreenCashier,
     setFullScreenCashier,
+    helpToolkitOpen,
+    toggleHelpToolkit,
     setIsLocked,
-    isOnline,
-    isSyncing,
-    pendingSyncCount,
-    syncNow,
   } = useApp();
 
   const [printerMenuOpen, setPrinterMenuOpen] = useState(false);
@@ -81,16 +78,6 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
       window.removeEventListener('keydown', handleEsc);
     };
   }, [printerMenuOpen]);
-
-  const isDark =
-    settings.themeMode === 'dark' ||
-    (settings.themeMode === 'system' &&
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-color-scheme: dark)').matches);
-
-  const toggleQuickTheme = () => {
-    setThemeMode(isDark ? 'light' : 'dark');
-  };
 
   const moduleMeta = MODULE_META[activeModule];
 
@@ -165,23 +152,8 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
           </button>
         )}
 
-        {/* Offline / Pending Sync Action */}
-        {!isOnline ? (
-          <span className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border border-[#D97706]/30 bg-[#D97706]/10 text-[#D97706] text-xs font-medium whitespace-nowrap shrink-0">
-            <WifiOff className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Offline</span>
-            {pendingSyncCount > 0 && <span className="font-mono-num">({pendingSyncCount})</span>}
-          </span>
-        ) : pendingSyncCount > 0 ? (
-          <button
-            type="button"
-            onClick={() => void syncNow()}
-            className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg bg-[var(--pos-primary)]/15 text-[var(--pos-primary)] text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>Sync ({pendingSyncCount})</span>
-          </button>
-        ) : null}
+        {/* Offline Database & Server Sync Status Indicator */}
+        <SyncStatusIndicator />
 
         {/* Inventory Minimum-Threshold & Stock Alert Notification Center */}
         <NotificationCenter />
@@ -330,13 +302,24 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
 
         <button
           type="button"
-          onClick={toggleQuickTheme}
-          title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-          className="h-9 w-9 rounded-lg border border-[var(--pos-border)] flex items-center justify-center text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+          onClick={toggleHelpToolkit}
+          aria-pressed={helpToolkitOpen}
+          title="Help Toolkit — guides for creating services, inventory & more"
+          aria-label="Toggle Help Toolkit"
+          className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer shrink-0 ${
+            helpToolkitOpen
+              ? 'border-[var(--pos-primary)] bg-[var(--pos-primary)] text-white'
+              : 'border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
         >
-          {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          <HelpCircle className="w-4 h-4 shrink-0" />
+          <span className="hidden lg:inline">Help</span>
         </button>
+
+        <ThemeSwitcher
+          variant={layoutTier === 'desktop' && windowWidth >= 1024 ? 'segmented' : 'toggle'}
+          showLabels={windowWidth >= 1360}
+        />
 
         {layoutTier === 'desktop' && activeModule === 'pos' && (
           <button

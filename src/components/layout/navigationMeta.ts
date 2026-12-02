@@ -3,6 +3,7 @@ import {
   BarChart3,
   ClipboardList,
   Clock,
+  Code2,
   Home,
   LayoutDashboard,
   Package,
@@ -88,6 +89,12 @@ export const MODULE_META: Record<ModuleId, ModuleMeta> = {
     shortLabel: 'Settings',
     description: 'Branding, design tokens, tax rules, and staff',
     icon: Settings,
+  },
+  'api-docs': {
+    label: 'API Docs',
+    shortLabel: 'API',
+    description: 'Automated endpoint reference and request/response payloads',
+    icon: Code2,
   },
 };
 

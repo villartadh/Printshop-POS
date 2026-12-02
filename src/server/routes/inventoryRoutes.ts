@@ -1,6 +1,6 @@
 import express from 'express';
 import { db, writeAuditLog } from '../db.ts';
-import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.ts';
+import { requireAuth, requirePermission, type AuthenticatedRequest } from '../auth.ts';
 import { evaluateAndDispatchCriticalAlerts } from '../criticalAlertService.ts';
 import { HttpError, parseFiniteNumber, requireNonEmptyString, requirePlainObject } from '../httpUtils.ts';
 import { genId, mapInventoryItemRow, mapStockMovementRow } from '../mappers.ts';
@@ -191,7 +191,7 @@ inventoryRouter.get('/inventory', requireAuth, (_req, res) => {
 inventoryRouter.post(
   '/inventory',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const i = req.body as Partial<InventoryItem>;
     const validation = validateInventoryItemInput(i);
@@ -303,7 +303,7 @@ inventoryRouter.post(
 inventoryRouter.patch(
   '/inventory/bulk',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<BulkInventoryUpdatePayload>;
     const rawIds = Array.isArray(body.ids) ? body.ids : [];
@@ -470,7 +470,7 @@ inventoryRouter.patch(
 inventoryRouter.post(
   '/inventory/supplier-import',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<SupplierCsvImportPayload>;
     const rawMappings = Array.isArray(body.mappings) ? body.mappings : [];
@@ -600,7 +600,7 @@ inventoryRouter.post(
 inventoryRouter.patch(
   '/inventory/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT * FROM inventory_items WHERE id = ?').get(id) as
@@ -733,7 +733,7 @@ inventoryRouter.patch(
 inventoryRouter.delete(
   '/inventory/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT id, name, sku, quantity_on_hand FROM inventory_items WHERE id = ?').get(id) as
@@ -761,12 +761,17 @@ inventoryRouter.delete(
   },
 );
 
-inventoryRouter.post('/inventory/:id/adjust', requireAuth, (req: AuthenticatedRequest, res) => {
-  const result = applyInventoryAdjustment(
-    String(req.params.id),
-    req.body || {},
-    req.authUser!.id,
-    req.authUser!.fullName,
-  );
-  res.json(result);
-});
+inventoryRouter.post(
+  '/inventory/:id/adjust',
+  requireAuth,
+  requirePermission('modify_inventory', []),
+  (req: AuthenticatedRequest, res) => {
+    const result = applyInventoryAdjustment(
+      String(req.params.id),
+      req.body || {},
+      req.authUser!.id,
+      req.authUser!.fullName,
+    );
+    res.json(result);
+  },
+);

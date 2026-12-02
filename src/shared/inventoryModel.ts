@@ -522,6 +522,22 @@ export function findDuplicateSkuItem<T extends Pick<InventoryItem, 'id' | 'sku' 
   );
 }
 
+export function findDuplicateBarcodeItem<T extends Pick<InventoryItem, 'id' | 'barcode' | 'name'>>(
+  candidateBarcode: string,
+  existingItems: T[],
+  excludeItemId?: string,
+): T | undefined {
+  if (typeof candidateBarcode !== 'string' || !Array.isArray(existingItems)) return undefined;
+  const normalized = candidateBarcode.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return existingItems.find(
+    (item) =>
+      Boolean(item) &&
+      (!excludeItemId || item.id !== excludeItemId) &&
+      (item.barcode || '').trim().toLowerCase() === normalized,
+  );
+}
+
 export interface GenerateInventorySkuInput {
   categoryId?: string;
   categoryName?: string;

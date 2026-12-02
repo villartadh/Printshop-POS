@@ -15,9 +15,10 @@ export const PinLockModal: React.FC = () => {
     logout,
   } = useApp();
 
-  const pinUsers = quickUsers.filter((u) => u.hasPin);
+  const safeQuickUsers = Array.isArray(quickUsers) ? quickUsers : [];
+  const pinUsers = safeQuickUsers.filter((u) => u.hasPin);
   const [selectedUserId, setSelectedUserId] = useState(
-    session?.user.id || pinUsers[0]?.id || '',
+    session?.user.id || '__auto__',
   );
   const [pin, setPin] = useState('');
   const [password, setPassword] = useState('');
@@ -37,7 +38,8 @@ export const PinLockModal: React.FC = () => {
       if (showPasswordForm) {
         await loginWithPassword(session.user.username, password);
       } else {
-        await loginWithPin(selectedUserId || session.user.id, pin);
+        const targetId = selectedUserId === '__auto__' ? null : selectedUserId || session.user.id;
+        await loginWithPin(targetId, pin);
       }
       setPin('');
       setPassword('');
@@ -96,10 +98,13 @@ export const PinLockModal: React.FC = () => {
               label="Cashier / Operator"
               value={selectedUserId || session.user.id}
               onChange={(e) => setSelectedUserId(e.target.value)}
-              options={pinUsers.map((u) => ({
-                value: u.id,
-                label: `${u.fullName} (${u.role})`,
-              }))}
+              options={[
+                { value: '__auto__', label: 'Auto-detect staff from PIN' },
+                ...pinUsers.map((u) => ({
+                  value: u.id,
+                  label: `${u.fullName} (${u.role})`,
+                })),
+              ]}
             />
             <Input
               label="PIN"

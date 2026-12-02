@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { QrCode } from 'lucide-react';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import type { TaxAndCurrencyConfig, Transaction } from '../../shared/types.ts';
 import { Button, Input, Select } from '../ui/Primitives.tsx';
 import { EmptyState, Modal } from '../ui/Overlays.tsx';
+import { Html5BarcodeScanner, playBarcodeBeep } from '../inventory/Html5BarcodeScanner.tsx';
 
 interface PosQuickModalsProps {
   taxCurrency: TaxAndCurrencyConfig;
@@ -36,12 +38,13 @@ interface PosQuickModalsProps {
   newCustPhone: string;
   onChangeNewCustPhone: (val: string) => void;
   onSubmitQuickCustomer: () => Promise<void>;
-  // Scanner lookup modal
+  // Scanner lookup modal (QR loyalty card + SKU/barcode)
   scannerOpen: boolean;
   onCloseScanner: () => void;
   searchQuery: string;
   onChangeSearchQuery: (val: string) => void;
-  onScannerKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  onScanCode: (code: string) => boolean;
+  onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
 export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
@@ -76,8 +79,21 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
   onCloseScanner,
   searchQuery,
   onChangeSearchQuery,
-  onScannerKeyDown,
+  onScanCode,
+  onNotify,
 }) => {
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  const handleResolvedScan = (decodedText: string) => {
+    const matched = onScanCode(decodedText);
+    if (soundEnabled) {
+      playBarcodeBeep(matched);
+    }
+    if (matched) {
+      onCloseScanner();
+    }
+  };
+
   return (
     <>
       <Modal
@@ -233,29 +249,52 @@ export const PosQuickModals: React.FC<PosQuickModalsProps> = ({
       <Modal
         open={scannerOpen}
         onClose={onCloseScanner}
-        title="SKU & Barcode Lookup"
-        subtitle="Scan with a USB/Bluetooth barcode wedge or enter SKU manually"
-        maxWidth="sm"
+        title="QR & Barcode Scanner"
+        subtitle="Scan a customer's Loyalty Card QR to link their profile, or scan a product SKU / barcode"
+        maxWidth="md"
+        footer={
+          <div className="w-full flex items-center justify-between gap-2">
+            <span className="text-xs text-[var(--pos-text-muted)]">
+              Supports Loyalty QR cards &amp; service SKU barcodes
+            </span>
+            <Button type="button" variant="secondary" size="sm" onClick={onCloseScanner}>
+              Close
+            </Button>
+          </div>
+        }
       >
         <div className="space-y-3">
-          <Input
-            label="Barcode / SKU"
-            placeholder="e.g. PRT-BW-01"
-            autoFocus
-            value={searchQuery}
-            onChange={(e) => onChangeSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                onScannerKeyDown(e);
-                onCloseScanner();
-              }
-            }}
-          />
-          <p className="text-xs text-[var(--pos-text-muted)]">
-            {typeof window !== 'undefined' && 'BarcodeDetector' in window
-              ? 'Native BarcodeDetector API is available on this device.'
-              : 'Hardware keyboard-wedge scanners work directly in the search field; press Enter after scanning.'}
-          </p>
+          <Html5BarcodeScanner
+            active={scannerOpen}
+            compact
+            title="POS Camera QR & Barcode Scanner"
+            soundEnabled={soundEnabled}
+            onToggleSound={() => setSoundEnabled((prev) => !prev)}
+            onScan={(decodedText) => handleResolvedScan(decodedText)}
+            onError={(msg) => onNotify?.(msg, 'error')}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!searchQuery.trim()) return;
+                handleResolvedScan(searchQuery);
+              }}
+              className="pt-2 border-t border-[var(--pos-border)] flex items-end gap-2"
+            >
+              <Input
+                label="Manual / USB Scanner Input"
+                placeholder="Scan or enter Loyalty QR payload or SKU (e.g. PRT-BW-01)..."
+                autoFocus
+                className="font-mono-num"
+                value={searchQuery}
+                onChange={(e) => onChangeSearchQuery(e.target.value)}
+              />
+              <Button type="submit" variant="outline" className="shrink-0">
+                <QrCode className="w-3.5 h-3.5" />
+                Apply
+              </Button>
+            </form>
+          </Html5BarcodeScanner>
         </div>
       </Modal>
     </>

@@ -2,6 +2,13 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db, writeAuditLog } from './db.ts';
 import type { UserAccount, UserRole } from '../shared/types.ts';
+import {
+  hasPermission,
+  mergeRolePermissions,
+  sanitizeCustomPermissions,
+  type PermissionKey,
+  type RolePermissionsMap,
+} from '../shared/permissions.ts';
 
 const TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -62,10 +69,19 @@ export interface UserRow {
   pin_hash: string;
   is_active: number;
   preferred_landing_module: string | null;
+  custom_permissions_json?: string;
   created_at: string;
 }
 
 export function sanitizeUser(row: UserRow): UserAccount {
+  let customPermissions = {};
+  if (typeof row.custom_permissions_json === 'string' && row.custom_permissions_json.trim()) {
+    try {
+      customPermissions = sanitizeCustomPermissions(JSON.parse(row.custom_permissions_json));
+    } catch {
+      customPermissions = {};
+    }
+  }
   return {
     id: row.id,
     username: row.username,
@@ -75,6 +91,7 @@ export function sanitizeUser(row: UserRow): UserAccount {
     isActive: row.is_active === 1,
     hasPin: Boolean(row.pin_hash),
     preferredLandingModule: (row.preferred_landing_module as UserAccount['preferredLandingModule']) || 'pos',
+    customPermissions,
     createdAt: row.created_at,
   };
 }
@@ -82,6 +99,11 @@ export function sanitizeUser(row: UserRow): UserAccount {
 export interface AuthenticatedRequest extends Request {
   authUser?: UserAccount;
   sessionId?: string;
+}
+
+export interface AuthMiddlewareMeta {
+  requiresAuth?: boolean;
+  requiredRoles?: UserRole[];
 }
 
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -117,9 +139,31 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   req.sessionId = session.id;
   return next();
 }
+(requireAuth as typeof requireAuth & AuthMiddlewareMeta).requiresAuth = true;
+
+export function getRolePermissionsFromDb(): RolePermissionsMap {
+  try {
+    const row = db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get('app_settings') as { value_json: string } | undefined;
+    if (!row) return mergeRolePermissions(null);
+    const parsed = JSON.parse(row.value_json) as { rolePermissions?: RolePermissionsMap };
+    return mergeRolePermissions(parsed?.rolePermissions);
+  } catch {
+    return mergeRolePermissions(null);
+  }
+}
+
+export function userHasPermission(
+  user: UserAccount | undefined | null,
+  permission: PermissionKey,
+): boolean {
+  if (!user) return false;
+  return hasPermission(user, getRolePermissionsFromDb(), permission);
+}
 
 export function requireRole(allowedRoles: UserRole[]) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  const middleware = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.authUser) {
       return res.status(401).json({ error: 'Authentication required.' });
     }
@@ -128,6 +172,26 @@ export function requireRole(allowedRoles: UserRole[]) {
     }
     return next();
   };
+  (middleware as typeof middleware & AuthMiddlewareMeta).requiredRoles = [...allowedRoles];
+  return middleware;
+}
+
+export function requirePermission(permission: PermissionKey, docRoles: UserRole[] = ['admin', 'manager']) {
+  const middleware = (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (!req.authUser) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    if (!userHasPermission(req.authUser, permission)) {
+      return res.status(403).json({
+        error: `Permission denied (${permission}). Ask the store owner to enable this permission.`,
+        requiredPermission: permission,
+      });
+    }
+    return next();
+  };
+  (middleware as typeof middleware & AuthMiddlewareMeta).requiresAuth = true;
+  (middleware as typeof middleware & AuthMiddlewareMeta).requiredRoles = [...docRoles];
+  return middleware;
 }
 
 export function createSessionForUser(user: UserRow, deviceId: string, deviceName: string) {

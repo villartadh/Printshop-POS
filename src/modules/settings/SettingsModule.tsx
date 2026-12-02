@@ -1,13 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Download,
+  Edit3,
   Eye,
   EyeOff,
+  Globe,
+  KeyRound,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
@@ -15,10 +19,21 @@ import { apiRequest, getMemoryToken } from '../../services/apiClient.ts';
 import type {
   AppSettings,
   AuthorizedSessionRecord,
+  CategoryTaxRule,
   ModuleId,
+  TaxRegionRule,
+  UserAccount,
   UserRole,
 } from '../../shared/types.ts';
+import {
+  PERMISSION_DEFINITIONS,
+  getDefaultRolePermissions,
+  mergeRolePermissions,
+  type PermissionKey,
+  type UserCustomPermissions,
+} from '../../shared/permissions.ts';
 import { Button, Card, Input, Select, StatusIndicator } from '../../components/ui/Primitives.tsx';
+import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
 
 const MODULE_LABELS: Record<ModuleId, string> = {
@@ -33,17 +48,21 @@ const MODULE_LABELS: Record<ModuleId, string> = {
   shifts: 'Cashier Shifts',
   devices: 'Devices & Logs',
   settings: 'Settings',
+  'api-docs': 'API Docs',
 };
 
 export const SettingsModule: React.FC = () => {
   const {
     settings,
+    categories,
     users,
     outbox,
     isOnline,
     isSyncing,
     lastSyncedAt,
-    session,
+    hasPermission,
+    createStaffAccount,
+    updateStaffAccount,
     saveSettings,
     setThemeMode,
     setDensity,
@@ -55,13 +74,14 @@ export const SettingsModule: React.FC = () => {
     notify,
   } = useApp();
 
-  const isAdmin = session?.user.role === 'admin';
-  const canConfigure = isAdmin || session?.user.role === 'manager';
+  const canManageUsers = hasPermission('manage_users');
+  const canConfigure = hasPermission('manage_settings') || canManageUsers;
 
   const [tab, setTab] = useState<
     'branding' | 'appearance' | 'pos_tax' | 'users' | 'sync_data'
   >('branding');
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const prevSettingsRef = useRef<AppSettings>(settings);
   const [sessionsList, setSessionsList] = useState<AuthorizedSessionRecord[]>([]);
 
   // New user modal
@@ -73,14 +93,58 @@ export const SettingsModule: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [newPin, setNewPin] = useState('');
 
+  // Edit existing staff modal
+  const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
+  const [editFullName, setEditFullName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editRole, setEditRole] = useState<UserRole>('cashier');
+  const [editIsActive, setEditIsActive] = useState(true);
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [editNewPin, setEditNewPin] = useState('');
+  const [editClearPin, setEditClearPin] = useState(false);
+  const [editCustomPerms, setEditCustomPerms] = useState<UserCustomPermissions>({});
+  const [savingUserEdit, setSavingUserEdit] = useState(false);
+
+  // Add region state
+  const [newRegionName, setNewRegionName] = useState('');
+  const [newRegionCode, setNewRegionCode] = useState('');
+  const [newRegionTaxName, setNewRegionTaxName] = useState('VAT');
+  const [newRegionRate, setNewRegionRate] = useState('12');
+  const [newRegionInclusive, setNewRegionInclusive] = useState(false);
+
   useEffect(() => {
+    const prev = prevSettingsRef.current;
+    prevSettingsRef.current = settings;
+    if (prev === settings) return;
+
+    const onlyThemeOrDensityChanged =
+      prev.branding === settings.branding &&
+      prev.tokens === settings.tokens &&
+      prev.posLayout === settings.posLayout &&
+      prev.receiptTemplate === settings.receiptTemplate &&
+      prev.taxAndCurrency === settings.taxAndCurrency &&
+      prev.rolePermissions === settings.rolePermissions &&
+      prev.moduleOrder === settings.moduleOrder &&
+      prev.hiddenModules === settings.hiddenModules &&
+      prev.defaultLandingModule === settings.defaultLandingModule &&
+      prev.demoModeActive === settings.demoModeActive;
+
+    if (onlyThemeOrDensityChanged) {
+      setDraft((curr) => ({
+        ...curr,
+        themeMode: settings.themeMode,
+        density: settings.density,
+      }));
+      return;
+    }
+
     setDraft(settings);
   }, [settings]);
 
   const loadSessions = async () => {
     try {
       const list = await apiRequest<AuthorizedSessionRecord[]>('/api/auth/sessions');
-      setSessionsList(list);
+      setSessionsList(Array.isArray(list) ? list : []);
     } catch {
       // Offline fallback
     }
@@ -92,10 +156,151 @@ export const SettingsModule: React.FC = () => {
 
   const handleSave = async () => {
     if (!canConfigure) {
-      notify('Only managers or administrators can save store settings.', 'error');
+      notify('You do not have permission to save store settings.', 'error');
       return;
     }
-    await saveSettings(draft);
+    try {
+      await saveSettings(draft);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save settings.', 'error');
+    }
+  };
+
+  const openEditUserModal = (user: UserAccount) => {
+    setEditingUser(user);
+    setEditFullName(user.fullName);
+    setEditEmail(user.email || '');
+    setEditRole(user.role);
+    setEditIsActive(user.isActive);
+    setEditNewPassword('');
+    setEditNewPin('');
+    setEditClearPin(false);
+    setEditCustomPerms({ ...user.customPermissions });
+  };
+
+  const rolePermissionsMatrix = mergeRolePermissions(draft.rolePermissions);
+
+  const toggleRolePermission = (role: UserRole, key: PermissionKey) => {
+    if (role === 'admin') return;
+    const current = mergeRolePermissions(draft.rolePermissions);
+    const updatedMatrix = {
+      ...current,
+      [role]: {
+        ...current[role],
+        [key]: !current[role][key],
+      },
+    };
+    setDraft((prev) => ({ ...prev, rolePermissions: updatedMatrix }));
+  };
+
+  const handleAddTaxRegion = () => {
+    const name = newRegionName.trim();
+    if (!name) {
+      notify('Region name is required.', 'error');
+      return;
+    }
+    const rate = Math.min(100, Math.max(0, Number(newRegionRate) || 0));
+    const region: TaxRegionRule = {
+      id: `reg_${Date.now()}`,
+      name,
+      code: (newRegionCode.trim() || name.slice(0, 4)).toUpperCase(),
+      taxName: newRegionTaxName.trim() || draft.taxAndCurrency.taxName || 'Tax',
+      ratePercent: rate,
+      taxInclusive: newRegionInclusive,
+      isDefault: (draft.taxAndCurrency.regionalTaxRates || []).length === 0,
+    };
+    setDraft((prev) => ({
+      ...prev,
+      taxAndCurrency: {
+        ...prev.taxAndCurrency,
+        regionalTaxRates: [...(prev.taxAndCurrency.regionalTaxRates || []), region],
+        activeRegionId: prev.taxAndCurrency.activeRegionId || region.id,
+      },
+    }));
+    setNewRegionName('');
+    setNewRegionCode('');
+    setNewRegionRate('12');
+  };
+
+  const handleLoadSampleRegions = () => {
+    const existing = draft.taxAndCurrency.regionalTaxRates || [];
+    if (existing.length > 0) return;
+    const samples: TaxRegionRule[] = [
+      {
+        id: 'reg-metro',
+        name: 'Metro Standard',
+        code: 'NCR',
+        taxName: 'VAT',
+        ratePercent: 12,
+        taxInclusive: true,
+        isDefault: true,
+      },
+      {
+        id: 'reg-eco',
+        name: 'Special Economic Zone',
+        code: 'PEZA',
+        taxName: 'Zero VAT',
+        ratePercent: 0,
+        taxInclusive: false,
+        isDefault: false,
+      },
+      {
+        id: 'reg-prov',
+        name: 'Regional Sales Tax',
+        code: 'PROV',
+        taxName: 'Sales Tax',
+        ratePercent: 8,
+        taxInclusive: false,
+        isDefault: false,
+      },
+    ];
+    setDraft((prev) => ({
+      ...prev,
+      taxAndCurrency: {
+        ...prev.taxAndCurrency,
+        taxEnabled: true,
+        regionalTaxRates: samples,
+        activeRegionId: samples[0].id,
+      },
+    }));
+  };
+
+  const updateCategoryTaxRule = (
+    categoryId: string,
+    mode: 'inherit' | 'custom' | 'exempt',
+    patch?: Partial<CategoryTaxRule>,
+  ) => {
+    setDraft((prev) => {
+      const nextMap = { ...prev.taxAndCurrency.categoryTaxRates };
+      if (mode === 'inherit') {
+        delete nextMap[categoryId];
+      } else if (mode === 'exempt') {
+        nextMap[categoryId] = {
+          categoryId,
+          taxName: 'Exempt',
+          ratePercent: 0,
+          taxExempt: true,
+        };
+      } else {
+        const existing = nextMap[categoryId];
+        nextMap[categoryId] = {
+          categoryId,
+          taxName: patch?.taxName ?? existing?.taxName ?? prev.taxAndCurrency.taxName ?? 'Tax',
+          ratePercent:
+            patch?.ratePercent !== undefined
+              ? Math.min(100, Math.max(0, patch.ratePercent))
+              : existing?.ratePercent ?? prev.taxAndCurrency.taxRatePercent ?? 0,
+          taxExempt: false,
+        };
+      }
+      return {
+        ...prev,
+        taxAndCurrency: {
+          ...prev.taxAndCurrency,
+          categoryTaxRates: nextMap,
+        },
+      };
+    });
   };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -410,14 +615,19 @@ export const SettingsModule: React.FC = () => {
       {tab === 'appearance' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card className="space-y-3.5">
-            <h2 className="text-sm font-semibold">Design Tokens & Theme</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">Design Tokens & Theme</h2>
+              <ThemeSwitcher variant="segmented" showLabels />
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Select
                 label="Theme Mode"
                 value={draft.themeMode}
-                onChange={(e) =>
-                  setDraft({ ...draft, themeMode: e.target.value as AppSettings['themeMode'] })
-                }
+                onChange={(e) => {
+                  const nextMode = e.target.value as AppSettings['themeMode'];
+                  setDraft((prev) => ({ ...prev, themeMode: nextMode }));
+                  setThemeMode(nextMode);
+                }}
                 options={[
                   { value: 'light', label: 'Light Mode' },
                   { value: 'dark', label: 'Dark Mode' },
@@ -427,9 +637,11 @@ export const SettingsModule: React.FC = () => {
               <Select
                 label="Interface Density"
                 value={draft.density}
-                onChange={(e) =>
-                  setDraft({ ...draft, density: e.target.value as AppSettings['density'] })
-                }
+                onChange={(e) => {
+                  const nextDensity = e.target.value as AppSettings['density'];
+                  setDraft((prev) => ({ ...prev, density: nextDensity }));
+                  setDensity(nextDensity);
+                }}
                 options={[
                   { value: 'comfortable', label: 'Comfortable' },
                   { value: 'compact', label: 'Compact' },
@@ -659,7 +871,7 @@ export const SettingsModule: React.FC = () => {
           </Card>
 
           <Card className="space-y-3.5">
-            <h2 className="text-sm font-semibold">Currency, Tax & Receipt Defaults</h2>
+            <h2 className="text-sm font-semibold">Currency, Base Tax & Receipt Defaults</h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <Input
                 label="Currency Symbol"
@@ -718,7 +930,7 @@ export const SettingsModule: React.FC = () => {
                 Enable Sales Tax
               </label>
               <Input
-                label="Tax Name"
+                label="Base Tax Name"
                 value={draft.taxAndCurrency.taxName}
                 onChange={(e) =>
                   setDraft({
@@ -728,9 +940,10 @@ export const SettingsModule: React.FC = () => {
                 }
               />
               <Input
-                label="Tax Rate (%)"
+                label="Default Tax Rate (%)"
                 type="number"
                 min="0"
+                max="100"
                 step="0.5"
                 value={draft.taxAndCurrency.taxRatePercent}
                 onChange={(e) =>
@@ -744,6 +957,233 @@ export const SettingsModule: React.FC = () => {
                 }
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+              <label className="flex items-center gap-2 text-xs p-2.5 rounded-lg border border-[var(--pos-border)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.taxAndCurrency.taxInclusive}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      taxAndCurrency: { ...draft.taxAndCurrency, taxInclusive: e.target.checked },
+                    })
+                  }
+                  className="h-4 w-4 accent-[var(--pos-primary)]"
+                />
+                Tax-Inclusive Pricing (Store Default)
+              </label>
+              <Select
+                label="Active Terminal Tax Region"
+                value={draft.taxAndCurrency.activeRegionId || ''}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    taxAndCurrency: { ...draft.taxAndCurrency, activeRegionId: e.target.value },
+                  })
+                }
+                options={[
+                  {
+                    value: '',
+                    label: `Store Default (${draft.taxAndCurrency.taxName} ${draft.taxAndCurrency.taxRatePercent}%)`,
+                  },
+                  ...(draft.taxAndCurrency.regionalTaxRates || []).map((r) => ({
+                    value: r.id,
+                    label: `${r.name} (${r.code}) · ${r.taxName} ${r.ratePercent}%`,
+                  })),
+                ]}
+              />
+            </div>
+          </Card>
+
+          <Card className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[var(--pos-primary)]" />
+                <h2 className="text-sm font-semibold">Regional Tax Rates</h2>
+              </div>
+              {(draft.taxAndCurrency.regionalTaxRates || []).length === 0 && (
+                <Button variant="outline" size="sm" onClick={handleLoadSampleRegions}>
+                  Load Sample Regions
+                </Button>
+              )}
+            </div>
+            <p className="text-xs text-[var(--pos-text-muted)]">
+              Configure regional tax zones that cashiers can switch between at checkout when serving local, provincial, or tax-exempt zone orders.
+            </p>
+
+            {(draft.taxAndCurrency.regionalTaxRates || []).length > 0 && (
+              <div className="space-y-2">
+                {(draft.taxAndCurrency.regionalTaxRates || []).map((reg) => {
+                  const isActive = draft.taxAndCurrency.activeRegionId === reg.id;
+                  return (
+                    <div
+                      key={reg.id}
+                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--pos-border)] text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--pos-text)]">
+                          {reg.name} <span className="text-[var(--pos-text-muted)]">({reg.code})</span>
+                        </div>
+                        <div className="text-[var(--pos-text-muted)] font-mono-num">
+                          {reg.taxName} · {reg.ratePercent}% · {reg.taxInclusive ? 'Inclusive' : 'Added at checkout'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant={isActive ? 'primary' : 'outline'}
+                          size="sm"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              taxAndCurrency: {
+                                ...prev.taxAndCurrency,
+                                activeRegionId: isActive ? '' : reg.id,
+                              },
+                            }))
+                          }
+                        >
+                          {isActive ? 'Active' : 'Set Active'}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              taxAndCurrency: {
+                                ...prev.taxAndCurrency,
+                                activeRegionId:
+                                  prev.taxAndCurrency.activeRegionId === reg.id
+                                    ? ''
+                                    : prev.taxAndCurrency.activeRegionId,
+                                regionalTaxRates: (prev.taxAndCurrency.regionalTaxRates || []).filter(
+                                  (r) => r.id !== reg.id,
+                                ),
+                              },
+                            }))
+                          }
+                          className="p-1.5 rounded text-[#DC2626] hover:bg-[#DC2626]/10 cursor-pointer"
+                          aria-label={`Delete region ${reg.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-[var(--pos-border)] items-end">
+              <div className="col-span-2">
+                <Input
+                  label="Region Name"
+                  placeholder="e.g. California"
+                  value={newRegionName}
+                  onChange={(e) => setNewRegionName(e.target.value)}
+                />
+              </div>
+              <Input
+                label="Code"
+                placeholder="CA"
+                value={newRegionCode}
+                onChange={(e) => setNewRegionCode(e.target.value)}
+              />
+              <Input
+                label="Tax Label"
+                placeholder="Sales Tax"
+                value={newRegionTaxName}
+                onChange={(e) => setNewRegionTaxName(e.target.value)}
+              />
+              <Input
+                label="Rate (%)"
+                type="number"
+                min="0"
+                max="100"
+                step="0.25"
+                value={newRegionRate}
+                onChange={(e) => setNewRegionRate(e.target.value)}
+              />
+              <label className="col-span-2 sm:col-span-3 flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newRegionInclusive}
+                  onChange={(e) => setNewRegionInclusive(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--pos-primary)]"
+                />
+                Price already includes this regional tax
+              </label>
+              <div className="col-span-2 flex justify-end">
+                <Button size="sm" variant="outline" onClick={handleAddTaxRegion}>
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Tax Region
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <Card className="space-y-3.5">
+            <h2 className="text-sm font-semibold">Product Category Tax Overrides</h2>
+            <p className="text-xs text-[var(--pos-text-muted)]">
+              Override the regional or default tax rate for specific print/product categories (or mark a category tax-exempt).
+            </p>
+            <div className="divide-y divide-[var(--pos-border)]">
+              {categories.map((cat) => {
+                const rule = draft.taxAndCurrency.categoryTaxRates?.[cat.id];
+                const mode: 'inherit' | 'custom' | 'exempt' = !rule
+                  ? 'inherit'
+                  : rule.taxExempt
+                    ? 'exempt'
+                    : 'custom';
+                return (
+                  <div key={cat.id} className="py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--pos-text)]">{cat.name}</span>
+                      <select
+                        aria-label={`Tax rule for ${cat.name}`}
+                        value={mode}
+                        onChange={(e) =>
+                          updateCategoryTaxRule(
+                            cat.id,
+                            e.target.value as 'inherit' | 'custom' | 'exempt',
+                          )
+                        }
+                        style={{ borderRadius: 'var(--pos-radius)' }}
+                        className="text-xs border border-[var(--pos-border)] bg-[var(--pos-surface)] px-2.5 py-1.5 text-[var(--pos-text)]"
+                      >
+                        <option value="inherit">Use Region / Default Rate</option>
+                        <option value="custom">Custom Category Rate</option>
+                        <option value="exempt">Tax Exempt (0%)</option>
+                      </select>
+                    </div>
+                    {mode === 'custom' && rule && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input
+                          label="Category Tax Label"
+                          value={rule.taxName || ''}
+                          onChange={(e) =>
+                            updateCategoryTaxRule(cat.id, 'custom', { taxName: e.target.value })
+                          }
+                        />
+                        <Input
+                          label="Category Rate (%)"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.25"
+                          value={rule.ratePercent}
+                          onChange={(e) =>
+                            updateCategoryTaxRule(cat.id, 'custom', {
+                              ratePercent: Number(e.target.value) || 0,
+                            })
+                          }
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </Card>
         </div>
       )}
@@ -752,8 +1192,8 @@ export const SettingsModule: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">Staff Accounts & Roles</h2>
-              {isAdmin && (
+              <h2 className="text-sm font-semibold">Staff Accounts & Terminal PINs</h2>
+              {canManageUsers && (
                 <Button size="sm" onClick={() => setAddUserOpen(true)}>
                   <Plus className="w-3.5 h-3.5" />
                   Add User
@@ -761,22 +1201,39 @@ export const SettingsModule: React.FC = () => {
               )}
             </div>
             <div className="divide-y divide-[var(--pos-border)]">
-              {users.map((u) => (
-                <div key={u.id} className="py-2.5 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-semibold text-sm text-[var(--pos-text)]">
-                      {u.fullName}
+              {users.map((u) => {
+                const customCount = Object.keys(u.customPermissions || {}).length;
+                return (
+                  <div key={u.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-[var(--pos-text)] truncate">
+                        {u.fullName}
+                      </div>
+                      <div className="text-[var(--pos-text-muted)]">
+                        @{u.username} · {u.role.toUpperCase()} ·{' '}
+                        {u.hasPin ? 'PIN enabled' : 'No PIN'}
+                        {customCount > 0 ? ` · ${customCount} custom override(s)` : ''}
+                      </div>
                     </div>
-                    <div className="text-[var(--pos-text-muted)]">
-                      @{u.username} · {u.role.toUpperCase()} · {u.hasPin ? 'PIN enabled' : 'Password only'}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StatusIndicator
+                        tone={u.isActive ? 'success' : 'neutral'}
+                        label={u.isActive ? 'Active' : 'Disabled'}
+                      />
+                      {canManageUsers && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openEditUserModal(u)}
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit / PIN
+                        </Button>
+                      )}
                     </div>
                   </div>
-                  <StatusIndicator
-                    tone={u.isActive ? 'success' : 'neutral'}
-                    label={u.isActive ? 'Active' : 'Disabled'}
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
 
@@ -798,7 +1255,7 @@ export const SettingsModule: React.FC = () => {
                         {s.userName} · Last active {new Date(s.lastSeenAt).toLocaleString()}
                       </div>
                     </div>
-                    {!s.isCurrent && isAdmin && (
+                    {!s.isCurrent && canManageUsers && (
                       <Button
                         variant="outline"
                         size="sm"
@@ -813,6 +1270,81 @@ export const SettingsModule: React.FC = () => {
                   </div>
                 ))
               )}
+            </div>
+          </Card>
+
+          <Card className="lg:col-span-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[var(--pos-primary)]" />
+                <div>
+                  <h2 className="text-sm font-semibold">Role Permission Matrix (RBAC)</h2>
+                  <p className="text-xs text-[var(--pos-text-muted)]">
+                    Owner controls which POS, refund, analytics, and inventory capabilities each staff role can perform after PIN or password login.
+                  </p>
+                </div>
+              </div>
+              {canManageUsers && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        rolePermissions: getDefaultRolePermissions(),
+                      }))
+                    }
+                  >
+                    Reset Role Defaults
+                  </Button>
+                  <Button size="sm" onClick={() => void handleSave()}>
+                    Save Permissions
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[var(--pos-border)] text-left text-[var(--pos-text-muted)]">
+                    <th className="py-2 pr-3 font-medium">Permission</th>
+                    <th className="py-2 px-3 font-medium text-center">Owner (Admin)</th>
+                    <th className="py-2 px-3 font-medium text-center">Manager</th>
+                    <th className="py-2 px-3 font-medium text-center">Cashier</th>
+                    <th className="py-2 px-3 font-medium text-center">Operator</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--pos-border)]">
+                  {PERMISSION_DEFINITIONS.map((perm) => (
+                    <tr key={perm.key} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 pr-3">
+                        <div className="font-medium text-[var(--pos-text)]">{perm.label}</div>
+                        <div className="text-[11px] text-[var(--pos-text-muted)]">
+                          {perm.description}
+                        </div>
+                      </td>
+                      {(['admin', 'manager', 'cashier', 'operator'] as UserRole[]).map((role) => {
+                        const checked = Boolean(rolePermissionsMatrix[role]?.[perm.key]);
+                        const disabled = role === 'admin' || !canManageUsers;
+                        return (
+                          <td key={role} className="py-2.5 px-3 text-center">
+                            <input
+                              type="checkbox"
+                              aria-label={`${role} ${perm.label}`}
+                              checked={checked}
+                              disabled={disabled}
+                              onChange={() => toggleRolePermission(role, perm.key)}
+                              className="h-4 w-4 accent-[var(--pos-primary)] disabled:opacity-50 cursor-pointer"
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </Card>
         </div>
@@ -877,7 +1409,7 @@ export const SettingsModule: React.FC = () => {
                   </Button>
                 </>
               )}
-              {isAdmin && (
+              {canManageUsers && (
                 <Button variant="secondary" size="sm" onClick={() => void handleExportBackup()}>
                   <Download className="w-3.5 h-3.5" />
                   Export Full Backup JSON
@@ -898,25 +1430,24 @@ export const SettingsModule: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await apiRequest('/api/auth/users', {
-              method: 'POST',
-              body: JSON.stringify({
+            try {
+              await createStaffAccount({
                 username: newUsername,
                 fullName: newFullName,
                 email: newEmail,
                 role: newRole,
                 password: newPassword,
                 pin: newPin,
-              }),
-            });
-            setNewUsername('');
-            setNewFullName('');
-            setNewEmail('');
-            setNewPassword('');
-            setNewPin('');
-            setAddUserOpen(false);
-            await refreshBootstrap();
-            notify('Staff account created.', 'success');
+              });
+              setNewUsername('');
+              setNewFullName('');
+              setNewEmail('');
+              setNewPassword('');
+              setNewPin('');
+              setAddUserOpen(false);
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Unable to create account.', 'error');
+            }
           }}
           className="space-y-3"
         >
@@ -970,6 +1501,174 @@ export const SettingsModule: React.FC = () => {
             <Button type="submit">Create Account</Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Edit Staff & PIN Modal */}
+      <Modal
+        open={Boolean(editingUser)}
+        onClose={() => setEditingUser(null)}
+        title={editingUser ? `Edit Staff: ${editingUser.fullName}` : 'Edit Staff'}
+        subtitle={editingUser ? `@${editingUser.username}` : undefined}
+        maxWidth="md"
+      >
+        {editingUser && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingUserEdit(true);
+              try {
+                await updateStaffAccount(editingUser.id, {
+                  fullName: editFullName,
+                  email: editEmail,
+                  role: editRole,
+                  isActive: editIsActive,
+                  ...(editNewPassword ? { newPassword: editNewPassword } : {}),
+                  ...(editClearPin
+                    ? { newPin: '' }
+                    : editNewPin
+                      ? { newPin: editNewPin }
+                      : {}),
+                  customPermissions: editCustomPerms,
+                });
+                setEditingUser(null);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Unable to update staff account.', 'error');
+              } finally {
+                setSavingUserEdit(false);
+              }
+            }}
+            className="space-y-3.5"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Full Name"
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+                required
+              />
+              <Input
+                label="Email"
+                type="email"
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+              />
+              <Select
+                label="Role"
+                value={editRole}
+                onChange={(e) => setEditRole(e.target.value as UserRole)}
+                options={[
+                  { value: 'cashier', label: 'Cashier' },
+                  { value: 'operator', label: 'Production Operator' },
+                  { value: 'manager', label: 'Manager' },
+                  { value: 'admin', label: 'Administrator' },
+                ]}
+              />
+              <div className="flex items-end">
+                <label className="w-full flex items-center gap-2 text-xs p-2.5 rounded-lg border border-[var(--pos-border)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editIsActive}
+                    onChange={(e) => setEditIsActive(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--pos-primary)]"
+                  />
+                  Account Active (Can Sign In)
+                </label>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg border border-[var(--pos-border)] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <KeyRound className="w-3.5 h-3.5 text-[var(--pos-primary)]" />
+                  Terminal PIN & Credentials
+                </span>
+                {editingUser.hasPin && (
+                  <label className="flex items-center gap-1.5 text-xs text-[#DC2626] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editClearPin}
+                      onChange={(e) => {
+                        setEditClearPin(e.target.checked);
+                        if (e.target.checked) setEditNewPin('');
+                      }}
+                      className="h-3.5 w-3.5 accent-[#DC2626]"
+                    />
+                    Remove PIN
+                  </label>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label={editingUser.hasPin ? 'Set New PIN (4–6 digits)' : 'Assign PIN (4–6 digits)'}
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  disabled={editClearPin}
+                  placeholder="Leave blank to keep current"
+                  value={editNewPin}
+                  onChange={(e) => setEditNewPin(e.target.value.replace(/\D/g, ''))}
+                />
+                <Input
+                  label="Reset Password (Optional)"
+                  type="password"
+                  placeholder="6+ chars to reset"
+                  value={editNewPassword}
+                  onChange={(e) => setEditNewPassword(e.target.value)}
+                />
+              </div>
+            </div>
+
+            {editRole !== 'admin' && (
+              <div className="p-3 rounded-lg border border-[var(--pos-border)] space-y-2">
+                <div className="text-xs font-semibold text-[var(--pos-text)]">
+                  Individual Permission Overrides (Optional)
+                </div>
+                <p className="text-[11px] text-[var(--pos-text-muted)]">
+                  Leave on Inherit Role Default unless this specific staff member needs an exception.
+                </p>
+                <div className="max-h-48 overflow-y-auto divide-y divide-[var(--pos-border)] pr-1">
+                  {PERMISSION_DEFINITIONS.map((perm) => {
+                    const currentVal = editCustomPerms[perm.key];
+                    const selectVal =
+                      currentVal === true ? 'allow' : currentVal === false ? 'deny' : 'inherit';
+                    return (
+                      <div key={perm.key} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate">{perm.label}</span>
+                        <select
+                          aria-label={`Override ${perm.label}`}
+                          value={selectVal}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEditCustomPerms((prev) => {
+                              const next = { ...prev };
+                              if (val === 'inherit') delete next[perm.key];
+                              else next[perm.key] = val === 'allow';
+                              return next;
+                            });
+                          }}
+                          className="text-xs border border-[var(--pos-border)] rounded px-2 py-1 bg-[var(--pos-surface)] text-[var(--pos-text)]"
+                        >
+                          <option value="inherit">Role Default</option>
+                          <option value="allow">Allow</option>
+                          <option value="deny">Deny</option>
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" type="button" onClick={() => setEditingUser(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" loading={savingUserEdit}>
+                Save Staff Profile
+              </Button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

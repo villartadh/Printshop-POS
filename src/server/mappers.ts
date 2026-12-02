@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { SUPPLIER_DOCS_DIR } from './db.ts';
 import { inferReferenceType } from '../shared/inventoryModel.ts';
+import { buildCustomerReference } from '../shared/pricingEngine.ts';
 import type {
   InventoryItem,
   PrintJob,
@@ -13,6 +14,7 @@ import type {
   SupplierDocumentType,
   SupplierRecord,
   Transaction,
+  TransactionCustomerReference,
 } from '../shared/types.ts';
 
 export const MAX_SUPPLIER_DOC_BYTES = 3 * 1024 * 1024;
@@ -235,13 +237,50 @@ export function mapServiceRow(row: Record<string, unknown>): PrintService {
 }
 
 export function mapTransactionRow(row: Record<string, unknown>): Transaction {
+  const customerId = row.customer_id ? String(row.customer_id) : null;
+  const customerName = String(row.customer_name || 'Walk-in Customer');
+  const parsedRef = parseJsonSafe<Partial<TransactionCustomerReference> | null>(
+    row.customer_reference_json as string,
+    null,
+  );
+  const fallbackRef = buildCustomerReference(null, customerId, customerName);
+  const customerReference: TransactionCustomerReference =
+    parsedRef &&
+    typeof parsedRef === 'object' &&
+    typeof parsedRef.name === 'string' &&
+    parsedRef.name.trim()
+      ? {
+          customerId: parsedRef.customerId ? String(parsedRef.customerId) : customerId,
+          name: parsedRef.name,
+          phone: typeof parsedRef.phone === 'string' ? parsedRef.phone : '',
+          email: typeof parsedRef.email === 'string' ? parsedRef.email : '',
+          group:
+            parsedRef.group === 'regular' ||
+            parsedRef.group === 'vip' ||
+            parsedRef.group === 'corporate' ||
+            parsedRef.group === 'student' ||
+            parsedRef.group === 'reseller' ||
+            parsedRef.group === 'walk_in'
+              ? parsedRef.group
+              : fallbackRef.group,
+          referenceCode:
+            typeof parsedRef.referenceCode === 'string' && parsedRef.referenceCode.trim()
+              ? parsedRef.referenceCode.trim()
+              : fallbackRef.referenceCode,
+        }
+      : fallbackRef;
+
   return {
     id: String(row.id),
     receiptNumber: String(row.receipt_number),
     clientMutationId: String(row.client_mutation_id),
     type: row.type as Transaction['type'],
-    customerId: row.customer_id ? String(row.customer_id) : null,
-    customerName: String(row.customer_name || 'Walk-in Customer'),
+    customerId,
+    customerName,
+    customerReference,
+    loyaltyPointsEarned: Math.max(0, Math.floor(safeFinite(row.loyalty_points_earned, 0))),
+    loyaltyPointsRedeemed: Math.max(0, Math.floor(safeFinite(row.loyalty_points_redeemed, 0))),
+    loyaltyDiscountAmount: Math.max(0, Number(safeFinite(row.loyalty_discount_amount, 0).toFixed(2))),
     cashierId: String(row.cashier_id),
     cashierName: String(row.cashier_name),
     shiftId: row.shift_id ? String(row.shift_id) : null,
@@ -252,6 +291,10 @@ export function mapTransactionRow(row: Record<string, unknown>): Transaction {
     orderDiscountValue: Number(row.order_discount_value) || 0,
     orderDiscountAmount: Number(row.order_discount_amount) || 0,
     taxAmount: Number(row.tax_amount) || 0,
+    taxRegionId: row.tax_region_id ? String(row.tax_region_id) : null,
+    taxRegionName: row.tax_region_name ? String(row.tax_region_name) : '',
+    taxRatePercent: Number(row.tax_rate_percent) || 0,
+    taxBreakdown: parseJsonSafe(row.tax_breakdown_json as string, []),
     totalAmount: Number(row.total_amount) || 0,
     amountPaid: Number(row.amount_paid) || 0,
     changeAmount: Number(row.change_amount) || 0,

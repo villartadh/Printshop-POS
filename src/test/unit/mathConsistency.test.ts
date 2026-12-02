@@ -449,6 +449,96 @@ describe('Mathematical System Consistency & Domain Invariants', () => {
       expect(pnl.netProfit).toBe(300);
       expect(pnl.byPayment).toEqual([{ label: 'Cash', value: 600 }]);
     });
+
+    it('aggregates continuous 30-day daily sales series, zero-fills empty days, excludes voids/quotations, and computes 7d rolling average', async () => {
+      const { computeDailyRevenueSeries } = await import('../../shared/financeModel.ts');
+      const nowMs = Date.UTC(2026, 10, 28, 12, 0, 0, 0); // 2026-11-28
+
+      const txns: Transaction[] = [
+        makeSale({
+          id: 's-day1',
+          createdAt: '2026-11-05T08:00:00.000Z',
+          totalAmount: 1000,
+          amountPaid: 1000,
+        }),
+        makeSale({
+          id: 's-today-1',
+          createdAt: '2026-11-28T09:00:00.000Z',
+          totalAmount: 600,
+          amountPaid: 600,
+        }),
+        makeSale({
+          id: 's-today-2',
+          createdAt: '2026-11-28T11:30:00.000Z',
+          totalAmount: 400,
+          amountPaid: 250,
+        }),
+        makeSale({
+          id: 's-void',
+          createdAt: '2026-11-28T11:45:00.000Z',
+          totalAmount: 9999,
+          paymentStatus: 'voided',
+        }),
+        makeSale({
+          id: 's-quote',
+          type: 'quotation',
+          createdAt: '2026-11-28T11:50:00.000Z',
+          totalAmount: 8888,
+          paymentStatus: 'unpaid',
+        }),
+      ];
+
+      const expensesList: ExpenseRecord[] = [
+        {
+          id: 'exp-1',
+          category: 'ink_toner',
+          description: 'Cyan Ink',
+          amount: 150,
+          vendor: 'InkPro',
+          recordedBy: 'Admin',
+          expenseDate: '2026-11-28',
+          createdAt: '2026-11-28T08:00:00.000Z',
+        },
+      ];
+
+      const summary = computeDailyRevenueSeries({
+        transactions: txns,
+        expenses: expensesList,
+        nowMs,
+      });
+
+      expect(summary.days).toHaveLength(30);
+      expect(summary.days[0].date).toBe('2026-10-30');
+      expect(summary.days[29].date).toBe('2026-11-28');
+      expect(summary.totalRevenue).toBe(2000);
+      expect(summary.totalCashReceived).toBe(1850);
+      expect(summary.totalExpenses).toBe(150);
+      expect(summary.totalOrders).toBe(3);
+      expect(summary.activeSalesDays).toBe(2);
+      expect(summary.averageDailyRevenue).toBe(Number((2000 / 30).toFixed(2)));
+      expect(summary.peakDay?.date).toBe('2026-11-05');
+      expect(summary.growthPercent).toBe(0); // 1000 in first 15d vs 1000 in second 15d
+
+      const todayBucket = summary.days[29];
+      expect(todayBucket.revenue).toBe(1000);
+      expect(todayBucket.cashReceived).toBe(850);
+      expect(todayBucket.expenses).toBe(150);
+      expect(todayBucket.netCashFlow).toBe(700);
+      expect(todayBucket.orderCount).toBe(2);
+      expect(todayBucket.avgOrderValue).toBe(500);
+      expect(todayBucket.rollingAvg7d).toBe(Number((1000 / 7).toFixed(2)));
+
+      // Reversed dates degrade gracefully and still yield inclusive range
+      const swapped = computeDailyRevenueSeries({
+        transactions: txns,
+        expenses: expensesList,
+        dateFrom: '2026-11-28',
+        dateTo: '2026-11-22',
+      });
+      expect(swapped.days).toHaveLength(7);
+      expect(swapped.days[0].date).toBe('2026-11-22');
+      expect(swapped.days[6].date).toBe('2026-11-28');
+    });
   });
 
   describe('4. Inventory Valuation, Predictive Reorder & Supplier Analytics Invariants', () => {

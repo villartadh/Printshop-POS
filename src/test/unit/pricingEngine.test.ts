@@ -210,12 +210,151 @@ describe('pricingEngine', () => {
       Number.POSITIVE_INFINITY,
       { ...baseCurrency, taxEnabled: true, taxRatePercent: Number.NaN },
     );
-    expect(safeOrder).toEqual({
+    expect(safeOrder).toMatchObject({
       subtotal: 0,
       itemDiscountsTotal: 0,
       orderDiscountAmount: 0,
       taxAmount: 0,
       totalAmount: 0,
+      taxRegionId: null,
+      taxRegionName: 'Store Default',
+      taxBreakdown: [],
     });
   });
+
+  it('calculates regional and product-category tax rates including tax exemptions and mixed carts', () => {
+    const templateItem: CartItem = {
+      id: 'ci-print',
+      serviceId: 'srv-print',
+      categoryId: 'cat-printing',
+      sku: 'PRT-01',
+      serviceName: 'Color Print',
+      pricingMethod: 'per_page',
+      unitLabel: 'page',
+      unitPrice: 100,
+      effectiveQuantity: 1,
+      displaySummary: '1 page',
+      config: getDefaultServiceSelection(DEMO_SERVICES[0]),
+      discountType: 'none',
+      discountValue: 0,
+      lineSubtotal: 100,
+      lineDiscount: 0,
+      lineTotal: 100,
+      costTotal: 40,
+      requiresProductionJob: false,
+      consumables: [],
+    };
+    const merchandiseItem: CartItem = {
+      ...templateItem,
+      id: 'ci-merch',
+      serviceId: 'srv-merch',
+      categoryId: 'cat-merch',
+      sku: 'MRC-01',
+      serviceName: 'T-Shirt Sublimation',
+      lineSubtotal: 200,
+      lineTotal: 200,
+    };
+    const exemptItem: CartItem = {
+      ...templateItem,
+      id: 'ci-exempt',
+      serviceId: 'srv-exempt',
+      categoryId: 'cat-exempt',
+      sku: 'EXM-01',
+      serviceName: 'Academic Binding',
+      lineSubtotal: 100,
+      lineTotal: 100,
+    };
+
+    const taxConfig: TaxAndCurrencyConfig = {
+      ...baseCurrency,
+      taxEnabled: true,
+      taxName: 'VAT',
+      taxRatePercent: 12,
+      taxInclusive: false,
+      activeRegionId: 'reg-metro',
+      regionalTaxRates: [
+        {
+          id: 'reg-metro',
+          name: 'Metro Standard',
+          code: 'MTR',
+          taxName: 'Regional Sales Tax',
+          ratePercent: 10,
+          taxInclusive: false,
+          isDefault: true,
+        },
+        {
+          id: 'reg-zero',
+          name: 'PEZA Economic Zone',
+          code: 'PEZA',
+          taxName: 'Zero-Rated',
+          ratePercent: 0,
+          taxInclusive: false,
+        },
+      ],
+      categoryTaxRates: {
+        'cat-merch': {
+          categoryId: 'cat-merch',
+          taxName: 'Merch Levy',
+          ratePercent: 15,
+          taxExempt: false,
+        },
+        'cat-exempt': {
+          categoryId: 'cat-exempt',
+          taxName: 'VAT Exempt',
+          ratePercent: 0,
+          taxExempt: true,
+        },
+      },
+    };
+
+    const mixedResult = calculateOrderTotals(
+      [templateItem, merchandiseItem, exemptItem],
+      'none',
+      0,
+      taxConfig,
+      {
+        regionId: 'reg-metro',
+        categories: [
+          { id: 'cat-printing', name: 'Document Printing', sortOrder: 1 },
+          { id: 'cat-merch', name: 'Merchandise', sortOrder: 2 },
+          { id: 'cat-exempt', name: 'School Services', sortOrder: 3 },
+        ],
+      },
+    );
+
+    // cat-printing inherits active region (10% of 100 = 10)
+    // cat-merch overrides with 15% of 200 = 30
+    // cat-exempt is tax exempt (0% of 100 = 0)
+    // subtotal = 400, total tax = 40, total = 440
+    expect(mixedResult.taxRegionId).toBe('reg-metro');
+    expect(mixedResult.taxRegionName).toBe('Metro Standard');
+    expect(mixedResult.taxAmount).toBe(40);
+    expect(mixedResult.totalAmount).toBe(440);
+    expect(mixedResult.taxBreakdown).toHaveLength(3);
+    expect(mixedResult.taxBreakdown.find((l) => l.source === 'region')).toMatchObject({
+      ratePercent: 10,
+      taxAmount: 10,
+    });
+    expect(mixedResult.taxBreakdown.find((l) => l.source === 'category')).toMatchObject({
+      ratePercent: 15,
+      taxAmount: 30,
+    });
+    expect(mixedResult.taxBreakdown.find((l) => l.source === 'exempt')).toMatchObject({
+      ratePercent: 0,
+      taxAmount: 0,
+    });
+
+    // Switching to PEZA zero-rated region drops regional tax to 0 while keeping category override
+    const pezaResult = calculateOrderTotals(
+      [templateItem, exemptItem],
+      'fixed',
+      20,
+      taxConfig,
+      { regionId: 'reg-zero' },
+    );
+    expect(pezaResult.taxRegionName).toBe('PEZA Economic Zone');
+    expect(pezaResult.taxAmount).toBe(0);
+    expect(pezaResult.totalAmount).toBe(180);
+  });
 });
+

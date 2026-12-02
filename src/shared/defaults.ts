@@ -12,6 +12,7 @@ import type {
   SupplyCategory,
   Transaction,
 } from './types.ts';
+import { getDefaultRolePermissions } from './permissions.ts';
 
 export const DEFAULT_MODULE_ORDER: ModuleId[] = [
   'dashboard',
@@ -25,6 +26,7 @@ export const DEFAULT_MODULE_ORDER: ModuleId[] = [
   'shifts',
   'devices',
   'settings',
+  'api-docs',
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -114,7 +116,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
     taxRatePercent: 12,
     taxInclusive: true,
     roundingMode: 'none',
+    activeRegionId: '',
+    regionalTaxRates: [],
+    categoryTaxRates: {},
   },
+  rolePermissions: getDefaultRolePermissions(),
   demoModeActive: true,
   updatedAt: new Date().toISOString(),
 };
@@ -1154,6 +1160,15 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
     type: 'sale',
     customerId: 'cust-emma',
     customerName: 'Emma Carter',
+    customerReference: {
+      customerId: 'cust-emma',
+      name: 'Emma Carter',
+      phone: '+63 917 224 8910',
+      email: 'emma.carter@studio-demo.local',
+      group: 'vip',
+      referenceCode: 'cust-emma',
+    },
+    loyaltyPointsEarned: 22,
     cashierId: 'demo-admin',
     cashierName: 'Studio Manager',
     shiftId: null,
@@ -1258,6 +1273,15 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
     type: 'sale',
     customerId: 'cust-mark',
     customerName: 'Mark Rivera',
+    customerReference: {
+      customerId: 'cust-mark',
+      name: 'Mark Rivera',
+      phone: '+63 918 441 3302',
+      email: 'mark.rivera@events-demo.local',
+      group: 'corporate',
+      referenceCode: 'cust-mark',
+    },
+    loyaltyPointsEarned: 135,
     cashierId: 'demo-admin',
     cashierName: 'Studio Manager',
     shiftId: null,
@@ -1330,6 +1354,15 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
     type: 'sale',
     customerId: 'cust-mark',
     customerName: 'Mark Rivera',
+    customerReference: {
+      customerId: 'cust-mark',
+      name: 'Mark Rivera',
+      phone: '+63 918 441 3302',
+      email: 'mark.rivera@events-demo.local',
+      group: 'corporate',
+      referenceCode: 'cust-mark',
+    },
+    loyaltyPointsEarned: 236,
     cashierId: 'demo-admin',
     cashierName: 'Studio Manager',
     shiftId: null,
@@ -1434,6 +1467,15 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
     type: 'sale',
     customerId: 'cust-sofia',
     customerName: 'Sofia Reyes',
+    customerReference: {
+      customerId: 'cust-sofia',
+      name: 'Sofia Reyes',
+      phone: '+63 927 892 1140',
+      email: 'sofia.reyes@school-demo.local',
+      group: 'student',
+      referenceCode: 'cust-sofia',
+    },
+    loyaltyPointsEarned: 111,
     cashierId: 'demo-admin',
     cashierName: 'Studio Manager',
     shiftId: null,

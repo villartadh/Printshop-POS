@@ -16,6 +16,7 @@ import { extractSupplierInfo } from '../../shared/inventoryModel.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import { Button, Select } from '../ui/Primitives.tsx';
 import { EmptyState, Modal } from '../ui/Overlays.tsx';
+import { QrCodeSvg } from '../ui/QrCodeSvg.tsx';
 import { BarcodeSvg } from './BarcodeSvg.tsx';
 
 type LabelLayoutPreset =
@@ -123,6 +124,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const [presetId, setPresetId] = useState<LabelLayoutPreset>('sheet_3col');
+  const [labelSymbol, setLabelSymbol] = useState<'code128' | 'qr'>('code128');
   const [barcodeSource, setBarcodeSource] = useState<BarcodeValueSource>('sku');
   const [showCategoryUnit, setShowCategoryUnit] = useState(true);
   const [showSupplierLocation, setShowSupplierLocation] = useState(true);
@@ -348,7 +350,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
     >
       <div className="space-y-4">
         {/* Configuration Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <Select
             label="Label Sheet / Printer Format"
             value={presetId}
@@ -359,11 +361,20 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
             }))}
           />
           <Select
-            label="Barcode Encodes"
+            label="Code Format"
+            value={labelSymbol}
+            onChange={(e) => setLabelSymbol(e.target.value as 'code128' | 'qr')}
+            options={[
+              { value: 'code128', label: 'Code 128 Barcode (1D)' },
+              { value: 'qr', label: 'QR Code (2D Scannable)' },
+            ]}
+          />
+          <Select
+            label="Code Encodes"
             value={barcodeSource}
             onChange={(e) => setBarcodeSource(e.target.value as BarcodeValueSource)}
             options={[
-              { value: 'sku', label: 'Product SKU (Code 128)' },
+              { value: 'sku', label: 'Product SKU' },
               { value: 'barcode', label: 'Barcode / EAN (fallback to SKU)' },
               { value: 'supplier_sku', label: 'Supplier SKU (fallback to SKU)' },
             ]}
@@ -557,7 +568,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
                 Print Preview — {preset.description}
               </span>
               <span className="font-mono-num">
-                Code 128 · Black on white
+                {labelSymbol === 'qr' ? 'QR Code · Black on white' : 'Code 128 · Black on white'}
               </span>
             </div>
 
@@ -615,11 +626,25 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
                         </div>
 
                         <div className="label-barcode my-1.5">
-                          <BarcodeSvg
-                            value={barcodeValue}
-                            height={preset.barcodeHeight}
-                            showText
-                          />
+                          {labelSymbol === 'qr' ? (
+                            <div className="flex flex-col items-center">
+                              <QrCodeSvg
+                                value={JSON.stringify({ sku: item.sku, barcode: barcodeValue })}
+                                size={presetId === 'sheet_4col' ? 44 : 56}
+                                margin={1}
+                                ariaLabel={`QR code for ${item.name}`}
+                              />
+                              <div className="mt-1 text-[10px] leading-none font-mono font-semibold tracking-[0.1em] text-black">
+                                {barcodeValue}
+                              </div>
+                            </div>
+                          ) : (
+                            <BarcodeSvg
+                              value={barcodeValue}
+                              height={preset.barcodeHeight}
+                              showText
+                            />
+                          )}
                         </div>
 
                         {(showUnitCost || showThresholds || barcodeSource !== 'sku') && (

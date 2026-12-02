@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
-import { KeyRound, Lock, Printer, ShieldCheck, UserCheck } from 'lucide-react';
+import { Code2, KeyRound, Lock, Printer, ShieldCheck, UserCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { Button, Card, Input, Select } from '../../components/ui/Primitives.tsx';
+import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher.tsx';
 
-export const AuthScreen: React.FC = () => {
+interface AuthScreenProps {
+  onOpenApiDocs?: () => void;
+}
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
   const {
     needsSetup,
     quickUsers,
@@ -13,23 +18,26 @@ export const AuthScreen: React.FC = () => {
     loginWithPin,
   } = useApp();
 
+  const safeQuickUsers = Array.isArray(quickUsers) ? quickUsers : [];
   const [mode, setMode] = useState<'password' | 'pin' | 'recovery'>(
-    quickUsers.some((u) => u.hasPin) ? 'pin' : 'password',
+    safeQuickUsers.some((u) => u.hasPin) ? 'pin' : 'password',
   );
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
-  const [selectedUserId, setSelectedUserId] = useState(quickUsers[0]?.id || '');
+  const [selectedUserId, setSelectedUserId] = useState('__auto__');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const pinUsers = quickUsers.filter((u) => u.hasPin);
+  const pinUsers = safeQuickUsers.filter((u) => u.hasPin);
   const effectivePinUserId =
-    selectedUserId && pinUsers.some((u) => u.id === selectedUserId)
-      ? selectedUserId
-      : pinUsers[0]?.id || '';
+    selectedUserId === '__auto__'
+      ? ''
+      : selectedUserId && pinUsers.some((u) => u.id === selectedUserId)
+        ? selectedUserId
+        : '';
 
   const handleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,11 +67,11 @@ export const AuthScreen: React.FC = () => {
 
   const handlePinLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectivePinUserId || !pin) return;
+    if (!pin) return;
     setError(null);
     setSubmitting(true);
     try {
-      await loginWithPin(effectivePinUserId, pin);
+      await loginWithPin(effectivePinUserId || null, pin);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid PIN.');
       setPin('');
@@ -119,18 +127,33 @@ export const AuthScreen: React.FC = () => {
           </p>
         </div>
 
-        <div className="hidden lg:flex items-center gap-6 text-xs text-slate-300">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-teal-300" />
-            Role-based access control
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>Offline-ready terminal</span>
+        <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-slate-300">
+          <div className="hidden lg:flex items-center gap-6">
+            <span className="inline-flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-teal-300" />
+              Role-based access control
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Offline-ready terminal</span>
+          </div>
+          {onOpenApiDocs && (
+            <button
+              type="button"
+              onClick={onOpenApiDocs}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-200 hover:text-white underline-offset-4 hover:underline cursor-pointer"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Developer API Docs</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Right Auth Form Panel */}
-      <div className="flex-1 flex items-center justify-center p-6 sm:p-10">
+      <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md flex justify-end mb-3">
+          <ThemeSwitcher variant="segmented" showLabels />
+        </div>
         <div className="w-full max-w-md">
           {needsSetup ? (
             <Card className="p-6 sm:p-7">
@@ -238,12 +261,15 @@ export const AuthScreen: React.FC = () => {
                 <form onSubmit={handlePinLogin} className="space-y-4">
                   <Select
                     label="Select Operator"
-                    value={effectivePinUserId}
+                    value={selectedUserId}
                     onChange={(e) => setSelectedUserId(e.target.value)}
-                    options={pinUsers.map((u) => ({
-                      value: u.id,
-                      label: `${u.fullName} (${u.role})`,
-                    }))}
+                    options={[
+                      { value: '__auto__', label: 'Auto-detect staff from PIN' },
+                      ...pinUsers.map((u) => ({
+                        value: u.id,
+                        label: `${u.fullName} (${u.role})`,
+                      })),
+                    ]}
                   />
 
                   <div>

@@ -1,14 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Plus, Printer, Trash2 } from 'lucide-react';
+import { Download, Eye, Plus, Printer, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { computeProfitAndLossReport } from '../../shared/financeModel.ts';
+import {
+  computeDailyRevenueSeries,
+  computeProfitAndLossReport,
+} from '../../shared/financeModel.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import { downloadCsv } from '../../services/hardwareService.ts';
-import type { ExpenseRecord } from '../../shared/types.ts';
+import type { ExpenseRecord, Transaction } from '../../shared/types.ts';
 import { Button, Card, Input, Select } from '../../components/ui/Primitives.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
 import { BreakdownBarList } from '../../components/ui/Charts.tsx';
+import { RevenueTrendDashboard } from '../../components/finance/RevenueTrendDashboard.tsx';
+import { FinancialDashboard } from '../../components/finance/FinancialDashboard.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
+import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
 
 export const ExpensesReportsModule: React.FC = () => {
   const {
@@ -22,19 +28,21 @@ export const ExpensesReportsModule: React.FC = () => {
     shifts,
     createExpense,
     deleteExpense,
-    session,
+    hasPermission,
+    setActiveModule,
   } = useApp();
   const taxCurr = settings.taxAndCurrency;
-  const canDelete = session?.user.role === 'admin' || session?.user.role === 'manager';
+  const canManageExpenses = hasPermission ? hasPermission('manage_expenses') : false;
 
   const [tab, setTab] = useState<
-    'overview' | 'expenses' | 'by_service' | 'by_cashier' | 'refunds'
+    'overview' | 'sales' | 'expenses' | 'by_service' | 'by_cashier' | 'refunds'
   >('overview');
   const [dateFrom, setDateFrom] = useState(
-    new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10),
+    new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10),
   );
   const [dateTo, setDateTo] = useState(new Date().toISOString().slice(0, 10));
   const [addExpenseOpen, setAddExpenseOpen] = useState(false);
+  const [previewTxn, setPreviewTxn] = useState<Transaction | null>(null);
 
   // Expense form
   const [expCategory, setExpCategory] = useState<ExpenseRecord['category']>('printing_materials');
@@ -66,6 +74,24 @@ export const ExpensesReportsModule: React.FC = () => {
       }),
     [rangedTxns, rangedExpenses, customers, services, categories],
   );
+
+  const dailySummary = useMemo(
+    () =>
+      computeDailyRevenueSeries({
+        transactions,
+        expenses,
+        dateFrom,
+        dateTo,
+      }),
+    [transactions, expenses, dateFrom, dateTo],
+  );
+
+  const applyRangePreset = (days: 7 | 30 | 90) => {
+    const end = new Date();
+    const start = new Date(end.getTime() - (days - 1) * 86400000);
+    setDateFrom(start.toISOString().slice(0, 10));
+    setDateTo(end.toISOString().slice(0, 10));
+  };
 
   const handleExportCsv = () => {
     downloadCsv(
@@ -104,10 +130,12 @@ export const ExpensesReportsModule: React.FC = () => {
             <Printer className="w-3.5 h-3.5" />
             Print Report
           </Button>
-          <Button size="sm" onClick={() => setAddExpenseOpen(true)}>
-            <Plus className="w-4 h-4" />
-            Log Expense
-          </Button>
+          {canManageExpenses && (
+            <Button size="sm" onClick={() => setAddExpenseOpen(true)}>
+              <Plus className="w-4 h-4" />
+              Log Expense
+            </Button>
+          )}
         </div>
       </div>
 
@@ -115,7 +143,8 @@ export const ExpensesReportsModule: React.FC = () => {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
           {[
-            { id: 'overview', label: 'Profit & Loss' },
+            { id: 'overview', label: 'Financial Dashboard' },
+            { id: 'sales', label: `Sales Ledger (${rangedTxns.length})` },
             { id: 'expenses', label: `Expenses (${rangedExpenses.length})` },
             { id: 'by_service', label: 'Service & Category' },
             { id: 'by_cashier', label: 'Cashiers & Shifts' },
@@ -125,7 +154,7 @@ export const ExpensesReportsModule: React.FC = () => {
               key={t.id}
               type="button"
               onClick={() => setTab(t.id as typeof tab)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
                 tab === t.id
                   ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
                   : 'text-[var(--pos-text-muted)]'
@@ -136,14 +165,31 @@ export const ExpensesReportsModule: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+            {([7, 30, 90] as const).map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => applyRangePreset(days)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer ${
+                  dailySummary.days.length === days &&
+                  dateTo === new Date().toISOString().slice(0, 10)
+                    ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                    : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                }`}
+              >
+                {days}D
+              </button>
+            ))}
+          </div>
           <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
           <span className="text-xs text-[var(--pos-text-muted)]">to</span>
           <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
         </div>
       </div>
 
-      <div id="printable-document" className="space-y-4">
+      <div id={previewTxn ? undefined : 'printable-document'} className="space-y-4">
         {tab === 'overview' && (
           <>
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -183,6 +229,21 @@ export const ExpensesReportsModule: React.FC = () => {
               </Card>
             </div>
 
+            <Card>
+              <FinancialDashboard
+                taxCurrency={taxCurr}
+                onOpenPos={() => setActiveModule('pos')}
+              />
+            </Card>
+
+            <Card>
+              <RevenueTrendDashboard
+                summary={dailySummary}
+                taxCurrency={taxCurr}
+                onOpenPos={() => setActiveModule('pos')}
+              />
+            </Card>
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <Card>
                 <h2 className="text-sm font-semibold mb-3">Sales by Payment Method</h2>
@@ -212,6 +273,64 @@ export const ExpensesReportsModule: React.FC = () => {
               </Card>
             </div>
           </>
+        )}
+
+        {tab === 'sales' && (
+          <DataTable
+            rows={rangedTxns}
+            rowKey={(t) => t.id}
+            emptyTitle="No sales in range"
+            emptyDescription="Completed sales within the selected date range appear here."
+            columns={[
+              {
+                key: 'num',
+                label: 'Receipt #',
+                render: (t) => (
+                  <div>
+                    <div className="text-sm font-semibold font-mono-num">{t.receiptNumber}</div>
+                    <div className="text-[11px] text-[var(--pos-text-muted)]">
+                      {new Date(t.createdAt).toLocaleString()}
+                    </div>
+                  </div>
+                ),
+              },
+              { key: 'cust', label: 'Customer', render: (t) => t.customerName },
+              {
+                key: 'cashier',
+                label: 'Cashier',
+                hideOnMobile: true,
+                render: (t) => t.cashierName,
+              },
+              {
+                key: 'status',
+                label: 'Status',
+                render: (t) => (
+                  <span className="text-xs capitalize">{t.paymentStatus.replace(/_/g, ' ')}</span>
+                ),
+              },
+              {
+                key: 'amt',
+                label: 'Total',
+                align: 'right',
+                render: (t) => (
+                  <span className="font-mono-num font-semibold">
+                    {formatCurrency(t.totalAmount, taxCurr)}
+                  </span>
+                ),
+              },
+              {
+                key: 'preview',
+                label: '',
+                align: 'right',
+                render: (t) => (
+                  <Button variant="outline" size="sm" onClick={() => setPreviewTxn(t)}>
+                    <Eye className="w-3.5 h-3.5" />
+                    Preview
+                  </Button>
+                ),
+              },
+            ]}
+          />
         )}
 
         {tab === 'expenses' && (
@@ -251,7 +370,7 @@ export const ExpensesReportsModule: React.FC = () => {
                 label: '',
                 align: 'right',
                 render: (e) =>
-                  canDelete ? (
+                  canManageExpenses ? (
                     <button
                       type="button"
                       onClick={() => void deleteExpense(e.id)}
@@ -342,6 +461,17 @@ export const ExpensesReportsModule: React.FC = () => {
                 align: 'right',
                 render: (t) => formatCurrency(t.totalAmount, taxCurr),
               },
+              {
+                key: 'preview',
+                label: '',
+                align: 'right',
+                render: (t) => (
+                  <Button variant="outline" size="sm" onClick={() => setPreviewTxn(t)}>
+                    <Eye className="w-3.5 h-3.5" />
+                    Preview
+                  </Button>
+                ),
+              },
             ]}
           />
         )}
@@ -419,6 +549,12 @@ export const ExpensesReportsModule: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(previewTxn)}
+        onClose={() => setPreviewTxn(null)}
+        transaction={previewTxn}
+      />
     </div>
   );
 };

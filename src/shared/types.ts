@@ -1,3 +1,5 @@
+import type { RolePermissionsMap, UserCustomPermissions } from './permissions.ts';
+
 export type UserRole = 'admin' | 'manager' | 'cashier' | 'operator';
 
 export interface UserAccount {
@@ -9,6 +11,7 @@ export interface UserAccount {
   isActive: boolean;
   hasPin: boolean;
   preferredLandingModule?: ModuleId;
+  customPermissions?: UserCustomPermissions;
   createdAt: string;
 }
 
@@ -43,7 +46,8 @@ export type ModuleId =
   | 'finance'
   | 'shifts'
   | 'devices'
-  | 'settings';
+  | 'settings'
+  | 'api-docs';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type InterfaceDensity = 'comfortable' | 'compact' | 'touch';
@@ -125,6 +129,33 @@ export interface PaymentMethodConfig {
   requiresVerification: boolean;
 }
 
+export interface TaxRegionRule {
+  id: string;
+  name: string;
+  code: string;
+  taxName: string;
+  ratePercent: number;
+  taxInclusive: boolean;
+  isDefault?: boolean;
+}
+
+export interface CategoryTaxRule {
+  categoryId: string;
+  taxName?: string;
+  ratePercent: number;
+  taxExempt?: boolean;
+}
+
+export interface TaxBreakdownLine {
+  id: string;
+  label: string;
+  ratePercent: number;
+  taxableAmount: number;
+  taxAmount: number;
+  taxInclusive: boolean;
+  source: 'region' | 'category' | 'default' | 'exempt';
+}
+
 export interface TaxAndCurrencyConfig {
   currencyCode: string;
   currencySymbol: string;
@@ -134,6 +165,9 @@ export interface TaxAndCurrencyConfig {
   taxRatePercent: number;
   taxInclusive: boolean;
   roundingMode: 'none' | 'nearest_0_25' | 'nearest_1';
+  activeRegionId?: string | null;
+  regionalTaxRates?: TaxRegionRule[];
+  categoryTaxRates?: Record<string, CategoryTaxRule>;
 }
 
 export interface ShellPreferences {
@@ -154,6 +188,7 @@ export interface AppSettings {
   receiptTemplate: ReceiptTemplateConfig;
   paymentMethods: PaymentMethodConfig[];
   taxAndCurrency: TaxAndCurrencyConfig;
+  rolePermissions?: RolePermissionsMap;
   demoModeActive: boolean;
   updatedAt: string;
 }
@@ -258,6 +293,7 @@ export interface ServiceConfigSelection {
 export interface CartItem {
   id: string;
   serviceId: string;
+  categoryId?: string;
   sku: string;
   serviceName: string;
   pricingMethod: PricingMethod;
@@ -318,6 +354,15 @@ export type ProductionStatus =
 
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded' | 'voided';
 
+export interface TransactionCustomerReference {
+  customerId: string | null;
+  name: string;
+  phone: string;
+  email: string;
+  group: CustomerGroup | 'walk_in';
+  referenceCode: string;
+}
+
 export interface Transaction {
   id: string;
   receiptNumber: string;
@@ -325,6 +370,10 @@ export interface Transaction {
   type: 'sale' | 'quotation' | 'held';
   customerId: string | null;
   customerName: string;
+  customerReference?: TransactionCustomerReference;
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  loyaltyDiscountAmount?: number;
   cashierId: string;
   cashierName: string;
   shiftId: string | null;
@@ -335,6 +384,10 @@ export interface Transaction {
   orderDiscountValue: number;
   orderDiscountAmount: number;
   taxAmount: number;
+  taxRegionId?: string | null;
+  taxRegionName?: string;
+  taxRatePercent?: number;
+  taxBreakdown?: TaxBreakdownLine[];
   totalAmount: number;
   amountPaid: number;
   changeAmount: number;

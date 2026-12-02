@@ -1,4 +1,5 @@
 import express from 'express';
+import { buildApiDocumentation, buildOpenApiSpec } from './apiDocsService.ts';
 import { adminRouter } from './routes/adminRoutes.ts';
 import { authRouter } from './routes/authRoutes.ts';
 import { catalogRouter } from './routes/catalogRoutes.ts';
@@ -14,3 +15,11 @@ apiRouter.use(posRouter);
 apiRouter.use(inventoryRouter);
 apiRouter.use(supplierRouter);
 apiRouter.use(adminRouter);
+
+apiRouter.get('/docs', (req, res) => {
+  const docs = buildApiDocumentation(apiRouter);
+  if (req.query.format === 'openapi') {
+    return res.json(buildOpenApiSpec(docs));
+  }
+  return res.json(docs);
+});

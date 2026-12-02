@@ -113,6 +113,15 @@ export async function apiRequest<T>(
     try {
       data = JSON.parse(text);
     } catch {
+      if (res.ok) {
+        const message = 'Unexpected non-JSON response from server.';
+        void appendDiagnosticLog({
+          level: 'error',
+          category: 'sync',
+          message: `${options.method || 'GET'} ${path}: ${message}`,
+        });
+        throw new Error(message);
+      }
       data = { message: text };
     }
   }

@@ -8,6 +8,7 @@ import { MobileBottomNav } from './MobileBottomNav.tsx';
 import { GlobalSearchModal } from './GlobalSearchModal.tsx';
 import { ReorderRequestModal } from '../inventory/ReorderRequestModal.tsx';
 import { OffHoursAlertSettingsModal } from '../inventory/OffHoursAlertSettingsModal.tsx';
+import { HelpToolkitPanel } from '../help/HelpToolkitPanel.tsx';
 import { DashboardModule } from '../../modules/dashboard/DashboardModule.tsx';
 import { PosModule } from '../../modules/pos/PosModule.tsx';
 import { PrintJobsModule } from '../../modules/jobs/PrintJobsModule.tsx';
@@ -19,6 +20,7 @@ import { ExpensesReportsModule } from '../../modules/finance/ExpensesReportsModu
 import { ShiftsModule } from '../../modules/shifts/ShiftsModule.tsx';
 import { DevicesModule } from '../../modules/devices/DevicesModule.tsx';
 import { SettingsModule } from '../../modules/settings/SettingsModule.tsx';
+import { ApiDocsPage } from '../../modules/docs/ApiDocsPage.tsx';
 
 export const AppShell: React.FC = () => {
   const { settings } = useAppState();
@@ -40,6 +42,8 @@ export const AppShell: React.FC = () => {
     closeReorderRequestModal,
     alertSettingsModalOpen,
     closeAlertSettingsModal,
+    canAccessModule,
+    hasPermission,
   } = useApp();
 
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
@@ -79,7 +83,7 @@ export const AppShell: React.FC = () => {
               : 'desktop';
 
   const visibleModules = settings.moduleOrder.filter(
-    (m) => !settings.hiddenModules.includes(m),
+    (m) => !settings.hiddenModules.includes(m) && canAccessModule(m),
   );
 
   const renderModule = () => {
@@ -89,9 +93,12 @@ export const AppShell: React.FC = () => {
     if (dataError) {
       return <ErrorState message={dataError} onRetry={() => void refreshBootstrap()} />;
     }
+    if (!canAccessModule(activeModule)) {
+      return <PosModule layoutTier={layoutTier} />;
+    }
     switch (activeModule) {
       case 'dashboard':
-        return <DashboardModule />;
+        return hasPermission('view_analytics') ? <DashboardModule /> : <PosModule layoutTier={layoutTier} />;
       case 'pos':
         return <PosModule layoutTier={layoutTier} />;
       case 'jobs':
@@ -105,13 +112,15 @@ export const AppShell: React.FC = () => {
       case 'customers':
         return <CustomersModule />;
       case 'finance':
-        return <ExpensesReportsModule />;
+        return hasPermission('view_analytics') ? <ExpensesReportsModule /> : <PosModule layoutTier={layoutTier} />;
       case 'shifts':
         return <ShiftsModule />;
       case 'devices':
         return <DevicesModule />;
       case 'settings':
         return <SettingsModule />;
+      case 'api-docs':
+        return <ApiDocsPage />;
       default:
         return <PosModule layoutTier={layoutTier} />;
     }
@@ -196,6 +205,8 @@ export const AppShell: React.FC = () => {
         open={alertSettingsModalOpen}
         onClose={closeAlertSettingsModal}
       />
+
+      <HelpToolkitPanel />
 
       {toasts.length > 0 && (
         <div className="fixed top-16 right-4 z-50 space-y-2 max-w-xs w-full pointer-events-none">

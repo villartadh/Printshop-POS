@@ -36,6 +36,12 @@ import type {
   UserAccount,
 } from '../shared/types.ts';
 import { DEFAULT_SUPPLY_CATEGORIES } from '../shared/defaults.ts';
+import {
+  canAccessModule as checkCanAccessModule,
+  hasPermission as checkHasPermission,
+  type PermissionKey,
+  type UserCustomPermissions,
+} from '../shared/permissions.ts';
 import { DEFAULT_CRITICAL_ALERT_CONFIG, normalizeCriticalAlertConfig } from '../shared/criticalAlertSchedule.ts';
 import { normalizeSupplierRecord } from '../shared/supplierModel.ts';
 import {
@@ -53,13 +59,61 @@ import { apiRequest, getDeviceDescriptor, setMemoryToken } from '../services/api
 import {
   appendDiagnosticLog,
   enqueueOfflineMutation,
+  getOfflineDbStatus,
   getOutboxMutations,
   loadOfflineSnapshot,
   removeOutboxMutation,
   saveOfflineSnapshot,
+  subscribeOfflineDbChanges,
   updateOutboxMutation,
+  type OfflineDbHealthSnapshot,
 } from '../services/offlineDb.ts';
 import { useOnlineStatus } from '../hooks/usePWAInstall.ts';
+
+export interface SyncCompletionEvent {
+  count: number;
+  syncedAt: string;
+  summary: string;
+}
+
+const INITIAL_OFFLINE_DB_STATUS: OfflineDbHealthSnapshot = {
+  availability: typeof indexedDB === 'undefined' ? 'unavailable' : 'ready',
+  dbName: 'printshop_pos_offline_v1',
+  hasCachedSnapshot: false,
+  snapshotSavedAt: null,
+  outboxCount: 0,
+  pendingCount: 0,
+  conflictCount: 0,
+  diagnosticsCount: 0,
+  checkedAt: new Date().toISOString(),
+};
+
+function formatSyncedMutationsSummary(mutations: OfflineMutation[]): string {
+  if (mutations.length === 0) return '0 local changes';
+  const counts: Record<OfflineMutation['type'], number> = {
+    CREATE_TRANSACTION: 0,
+    ADJUST_INVENTORY: 0,
+    UPDATE_JOB_STATUS: 0,
+    CREATE_EXPENSE: 0,
+  };
+  for (const mut of mutations) {
+    counts[mut.type] = (counts[mut.type] || 0) + 1;
+  }
+  const parts: string[] = [];
+  if (counts.CREATE_TRANSACTION > 0) {
+    parts.push(`${counts.CREATE_TRANSACTION} ${counts.CREATE_TRANSACTION === 1 ? 'sale' : 'sales'}`);
+  }
+  if (counts.ADJUST_INVENTORY > 0) {
+    parts.push(`${counts.ADJUST_INVENTORY} stock ${counts.ADJUST_INVENTORY === 1 ? 'update' : 'updates'}`);
+  }
+  if (counts.UPDATE_JOB_STATUS > 0) {
+    parts.push(`${counts.UPDATE_JOB_STATUS} job ${counts.UPDATE_JOB_STATUS === 1 ? 'update' : 'updates'}`);
+  }
+  if (counts.CREATE_EXPENSE > 0) {
+    parts.push(`${counts.CREATE_EXPENSE} ${counts.CREATE_EXPENSE === 1 ? 'expense' : 'expenses'}`);
+  }
+  return parts.length > 0 ? parts.join(', ') : `${mutations.length} local change(s)`;
+}
 
 export interface QuickUserInfo {
   id: string;
@@ -122,6 +176,9 @@ interface AppContextValue {
   setPlatformPreview: (mode: PlatformPreviewMode) => void;
   fullScreenCashier: boolean;
   setFullScreenCashier: (val: boolean) => void;
+  helpToolkitOpen: boolean;
+  setHelpToolkitOpen: (open: boolean) => void;
+  toggleHelpToolkit: () => void;
 
   // Connectivity & Sync
   isOnline: boolean;
@@ -129,7 +186,13 @@ interface AppContextValue {
   pendingSyncCount: number;
   lastSyncedAt: string | null;
   outbox: OfflineMutation[];
-  syncNow: () => Promise<void>;
+  offlineDbStatus: OfflineDbHealthSnapshot;
+  syncError: string | null;
+  lastSyncEvent: SyncCompletionEvent | null;
+  dismissSyncEvent: () => void;
+  refreshOfflineDbStatus: () => Promise<OfflineDbHealthSnapshot>;
+  dismissOutboxMutation: (id: string) => Promise<void>;
+  syncNow: (options?: { includeConflicts?: boolean }) => Promise<void>;
 
   // Data stores
   loadingData: boolean;
@@ -193,8 +256,31 @@ interface AppContextValue {
     pin: string;
   }) => Promise<void>;
   loginWithPassword: (username: string, password: string) => Promise<void>;
-  loginWithPin: (userId: string, pin: string) => Promise<void>;
+  loginWithPin: (userId: string | null | undefined, pin: string) => Promise<void>;
   logout: () => Promise<void>;
+  hasPermission: (permission: PermissionKey) => boolean;
+  canAccessModule: (moduleId: ModuleId) => boolean;
+  createStaffAccount: (payload: {
+    username: string;
+    fullName: string;
+    email?: string;
+    role: UserAccount['role'];
+    password: string;
+    pin?: string;
+    customPermissions?: UserCustomPermissions;
+  }) => Promise<UserAccount>;
+  updateStaffAccount: (
+    userId: string,
+    patch: {
+      fullName?: string;
+      email?: string;
+      role?: UserAccount['role'];
+      isActive?: boolean;
+      newPassword?: string;
+      newPin?: string | null;
+      customPermissions?: UserCustomPermissions;
+    },
+  ) => Promise<UserAccount>;
 
   // Domain Actions
   refreshBootstrap: () => Promise<void>;
@@ -286,6 +372,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeModule, setActiveModule] = useState<ModuleId>('pos');
   const [platformPreview, setPlatformPreview] = useState<PlatformPreviewMode>('auto');
   const [fullScreenCashier, setFullScreenCashier] = useState(false);
+  const [helpToolkitOpen, setHelpToolkitOpen] = useState(false);
+  const toggleHelpToolkit = useCallback(() => {
+    setHelpToolkitOpen((prev) => !prev);
+  }, []);
 
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -311,7 +401,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [outbox, setOutbox] = useState<OfflineMutation[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
+  const isSyncingRef = useRef(false);
+  const lastAutoSyncKeyRef = useRef('');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [offlineDbStatus, setOfflineDbStatus] = useState<OfflineDbHealthSnapshot>(
+    INITIAL_OFFLINE_DB_STATUS,
+  );
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncEvent, setLastSyncEvent] = useState<SyncCompletionEvent | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [acknowledgedAlertSignatures, setAcknowledgedAlertSignatures] = useState<string[]>(() => {
     try {
@@ -349,35 +446,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (data: BootstrapPayload) => {
       const serverTs = Date.parse(data.settings?.updatedAt || '') || 0;
       const localTs = Date.parse(settings.updatedAt || '') || 0;
-      if (!hasLocalCustomizations || serverTs > localTs) {
+      if (data.settings && (!hasLocalCustomizations || serverTs > localTs)) {
         setSettingsState((prev) => ({
           ...data.settings,
           shellPreferences: data.settings.shellPreferences ?? prev.shellPreferences,
         }));
       }
-      setCategories(data.categories);
+      setCategories(Array.isArray(data.categories) ? data.categories : []);
       if (Array.isArray(data.supplyCategories) && data.supplyCategories.length > 0) {
         setSupplyCategories(data.supplyCategories);
       }
-      setServices(data.services);
-      setInventory((data.inventory || []).map((item) => normalizeInventoryItem(item)));
-      setSuppliers(
-        (data.suppliers || []).map((sup) => normalizeSupplierRecord(sup)),
+      setServices(Array.isArray(data.services) ? data.services : []);
+      setInventory(
+        (Array.isArray(data.inventory) ? data.inventory : []).map((item) =>
+          normalizeInventoryItem(item),
+        ),
       );
-      setSupplierDocuments(data.supplierDocuments || []);
+      setSuppliers(
+        (Array.isArray(data.suppliers) ? data.suppliers : []).map((sup) =>
+          normalizeSupplierRecord(sup),
+        ),
+      );
+      setSupplierDocuments(Array.isArray(data.supplierDocuments) ? data.supplierDocuments : []);
       setStockMovements(
-        (data.stockMovements || []).map((mov) => normalizeStockMovement(mov)),
+        (Array.isArray(data.stockMovements) ? data.stockMovements : []).map((mov) =>
+          normalizeStockMovement(mov),
+        ),
       );
       setInventoryLastLoadedAt(data.serverTime || new Date().toISOString());
       setInventoryError(null);
-      setCustomers(data.customers);
-      setTransactions(data.transactions);
-      setPrintJobs(data.printJobs);
-      setExpenses(data.expenses);
-      setShifts(data.shifts);
-      setUsers(data.users);
+      setCustomers(Array.isArray(data.customers) ? data.customers : []);
+      setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
+      setPrintJobs(Array.isArray(data.printJobs) ? data.printJobs : []);
+      setExpenses(Array.isArray(data.expenses) ? data.expenses : []);
+      setShifts(Array.isArray(data.shifts) ? data.shifts : []);
+      const safeUsers = Array.isArray(data.users) ? data.users : [];
+      setUsers(safeUsers);
       setQuickUsers(
-        (data.users || [])
+        safeUsers
           .filter((u) => u.isActive)
           .map((u) => ({
             id: u.id,
@@ -387,7 +493,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hasPin: u.hasPin,
           })),
       );
-      setAuditLogs(data.auditLogs);
+      setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
       if (data.criticalAlertConfig) {
         setCriticalAlertConfig(normalizeCriticalAlertConfig(data.criticalAlertConfig));
       }
@@ -401,6 +507,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [hasLocalCustomizations, setSettingsState, settings.updatedAt],
   );
 
+  const refreshOfflineDbStatus = useCallback(async () => {
+    const status = await getOfflineDbStatus();
+    setOfflineDbStatus(status);
+    return status;
+  }, []);
+
+  const dismissSyncEvent = useCallback(() => {
+    setLastSyncEvent(null);
+  }, []);
+
+  const dismissOutboxMutation = useCallback(
+    async (id: string) => {
+      await removeOutboxMutation(id);
+      const remaining = await getOutboxMutations();
+      setOutbox(remaining);
+      if (!remaining.some((m) => m.status === 'conflict' || m.status === 'failed')) {
+        setSyncError(null);
+      }
+      await refreshOfflineDbStatus();
+    },
+    [refreshOfflineDbStatus],
+  );
+
   const refreshBootstrap = useCallback(async () => {
     setLoadingData(true);
     setDataError(null);
@@ -409,10 +538,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       applyBootstrapData(data);
       setLastSyncedAt(data.serverTime || new Date().toISOString());
       await saveOfflineSnapshot('bootstrap', data);
+      await refreshOfflineDbStatus();
     } catch (err) {
       const cached = await loadOfflineSnapshot<BootstrapPayload>('bootstrap');
       if (cached) {
         applyBootstrapData(cached);
+        setLastSyncedAt((prev) => prev || cached.serverTime || null);
+        await refreshOfflineDbStatus();
         notify('Working from cached offline store data.', 'info');
       } else {
         setDataError(err instanceof Error ? err.message : 'Unable to load store records.');
@@ -420,18 +552,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setLoadingData(false);
     }
-  }, [applyBootstrapData, notify]);
+  }, [applyBootstrapData, notify, refreshOfflineDbStatus]);
 
   const refreshAuthStatus = useCallback(async () => {
     try {
-      const status = await apiRequest<{ needsSetup: boolean; quickUsers: QuickUserInfo[] }>(
+      const status = await apiRequest<{ needsSetup?: boolean; quickUsers?: QuickUserInfo[] }>(
         '/api/auth/status',
       );
-      setNeedsSetup(status.needsSetup);
-      setQuickUsers(status.quickUsers);
+      setNeedsSetup(Boolean(status?.needsSetup));
+      setQuickUsers(Array.isArray(status?.quickUsers) ? status.quickUsers : []);
     } catch {
       const cached = await loadOfflineSnapshot<BootstrapPayload>('bootstrap');
-      if (cached?.users) {
+      if (Array.isArray(cached?.users)) {
         setQuickUsers(
           cached.users.map((u) => ({
             id: u.id,
@@ -441,6 +573,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hasPin: u.hasPin,
           })),
         );
+      } else {
+        setQuickUsers([]);
       }
     } finally {
       setAuthChecked(true);
@@ -450,63 +584,112 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     void refreshAuthStatus();
     void getOutboxMutations().then(setOutbox);
-  }, [refreshAuthStatus]);
+    void refreshOfflineDbStatus();
+    return subscribeOfflineDbChanges(() => {
+      void refreshOfflineDbStatus();
+    });
+  }, [refreshAuthStatus, refreshOfflineDbStatus]);
 
-  const syncNow = useCallback(async () => {
-    if (!session || !isOnline || isSyncing) return;
-    const queue = await getOutboxMutations();
-    if (queue.length === 0) {
-      await refreshBootstrap();
-      return;
-    }
-    setIsSyncing(true);
-    try {
-      const res = await apiRequest<{
-        results: Array<{ clientMutationId: string; status: string; error?: string }>;
-        syncedAt: string;
-      }>('/api/sync/batch', {
-        method: 'POST',
-        body: JSON.stringify({ mutations: queue }),
-      });
+  const syncNow = useCallback(
+    async (options?: { includeConflicts?: boolean }) => {
+      if (!session || !isOnline || isSyncingRef.current) return;
+      const includeConflicts = options?.includeConflicts ?? true;
+      const queue = await getOutboxMutations();
+      if (queue.length === 0) {
+        setSyncError(null);
+        await refreshBootstrap();
+        return;
+      }
 
-      let appliedCount = 0;
-      for (const item of res.results) {
-        const mut = queue.find((q) => q.clientMutationId === item.clientMutationId);
-        if (!mut) continue;
-        if (item.status === 'applied' || item.status === 'duplicate') {
-          await removeOutboxMutation(mut.id);
-          appliedCount++;
-        } else {
-          await updateOutboxMutation({
-            ...mut,
-            status: 'conflict',
-            retryCount: mut.retryCount + 1,
-            errorMessage: item.error || 'Sync conflict',
-          });
+      const targetQueue = includeConflicts
+        ? queue
+        : queue.filter((m) => m.status === 'pending' || m.status === 'syncing');
+
+      if (targetQueue.length === 0) return;
+
+      isSyncingRef.current = true;
+      setIsSyncing(true);
+      setSyncError(null);
+      try {
+        const res = await apiRequest<{
+          results: Array<{ clientMutationId: string; status: string; error?: string }>;
+          syncedAt: string;
+        }>('/api/sync/batch', {
+          method: 'POST',
+          body: JSON.stringify({ mutations: targetQueue }),
+        });
+
+        const appliedMutations: OfflineMutation[] = [];
+        let conflictCount = 0;
+        for (const item of res.results) {
+          const mut = targetQueue.find((q) => q.clientMutationId === item.clientMutationId);
+          if (!mut) continue;
+          if (item.status === 'applied' || item.status === 'duplicate') {
+            await removeOutboxMutation(mut.id);
+            appliedMutations.push(mut);
+          } else {
+            conflictCount += 1;
+            await updateOutboxMutation({
+              ...mut,
+              status: 'conflict',
+              retryCount: mut.retryCount + 1,
+              errorMessage: item.error || 'Sync conflict',
+            });
+          }
         }
+        const remaining = await getOutboxMutations();
+        setOutbox(remaining);
+        setLastSyncedAt(res.syncedAt);
+        await refreshOfflineDbStatus();
+
+        if (appliedMutations.length > 0) {
+          const summary = formatSyncedMutationsSummary(appliedMutations);
+          setLastSyncEvent({
+            count: appliedMutations.length,
+            syncedAt: res.syncedAt,
+            summary,
+          });
+          notify(
+            `Synchronized ${appliedMutations.length} pending local change(s) (${summary}) with the server.`,
+            'success',
+          );
+        }
+        if (conflictCount > 0) {
+          setSyncError(`${conflictCount} queued change(s) could not be synchronized.`);
+        }
+        await refreshBootstrap();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Batch sync failed';
+        setSyncError(message);
+        void appendDiagnosticLog({
+          level: 'warn',
+          category: 'sync',
+          message,
+        });
+      } finally {
+        isSyncingRef.current = false;
+        setIsSyncing(false);
       }
-      setOutbox(await getOutboxMutations());
-      setLastSyncedAt(res.syncedAt);
-      if (appliedCount > 0) {
-        notify(`Synchronized ${appliedCount} offline record(s).`, 'success');
-      }
-      await refreshBootstrap();
-    } catch (err) {
-      void appendDiagnosticLog({
-        level: 'warn',
-        category: 'sync',
-        message: err instanceof Error ? err.message : 'Batch sync failed',
-      });
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [isOnline, isSyncing, notify, refreshBootstrap, session]);
+    },
+    [isOnline, notify, refreshBootstrap, refreshOfflineDbStatus, session],
+  );
 
   useEffect(() => {
-    if (isOnline && session && outbox.length > 0) {
-      void syncNow();
+    if (!isOnline) {
+      lastAutoSyncKeyRef.current = '';
+      return;
     }
-  }, [isOnline, outbox.length, session, syncNow]);
+    const pendingMutations = outbox.filter(
+      (m) => m.status === 'pending' || m.status === 'syncing',
+    );
+    if (!session || pendingMutations.length === 0) return;
+
+    const autoSyncKey = `${session.user.id}:${pendingMutations.map((m) => m.id).join(',')}`;
+    if (lastAutoSyncKeyRef.current === autoSyncKey) return;
+    lastAutoSyncKeyRef.current = autoSyncKey;
+
+    void syncNow({ includeConflicts: false });
+  }, [isOnline, outbox, session, syncNow]);
 
   const completeSignIn = useCallback(
     async (authSession: AuthSession) => {
@@ -515,9 +698,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsLocked(false);
       setNeedsSetup(false);
       await refreshBootstrap();
-      setActiveModule(authSession.user.preferredLandingModule || settings.defaultLandingModule || 'pos');
+      const targetMod = authSession.user.preferredLandingModule || settings.defaultLandingModule || 'pos';
+      if (checkCanAccessModule(authSession.user, settings, targetMod)) {
+        setActiveModule(targetMod);
+      } else {
+        const fallbackMod =
+          settings.moduleOrder.find((m) => checkCanAccessModule(authSession.user, settings, m)) || 'pos';
+        setActiveModule(fallbackMod);
+      }
     },
-    [refreshBootstrap, settings.defaultLandingModule],
+    [refreshBootstrap, settings],
   );
 
   const setupAdmin = async (payload: {
@@ -546,14 +736,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`Signed in as ${res.user.fullName}.`, 'success');
   };
 
-  const loginWithPin = async (userId: string, pin: string) => {
+  const loginWithPin = async (userId: string | null | undefined, pin: string) => {
     const dev = getDeviceDescriptor();
     const res = await apiRequest<AuthSession>('/api/auth/pin-login', {
       method: 'POST',
-      body: JSON.stringify({ userId, pin, ...dev }),
+      body: JSON.stringify({ userId: userId || undefined, pin, ...dev }),
     });
     await completeSignIn(res);
-    notify(`Switched cashier to ${res.user.fullName}.`, 'success');
+    notify(`Signed in as ${res.user.fullName}.`, 'success');
   };
 
   const logout = async () => {
@@ -568,6 +758,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await refreshAuthStatus();
   };
 
+  const hasPermission = useCallback(
+    (permission: PermissionKey): boolean => {
+      return checkHasPermission(session?.user, settings, permission);
+    },
+    [session?.user, settings],
+  );
+
+  const canAccessModule = useCallback(
+    (moduleId: ModuleId): boolean => {
+      return checkCanAccessModule(session?.user, settings, moduleId);
+    },
+    [session?.user, settings],
+  );
+
+  useEffect(() => {
+    if (!session?.user) return;
+    if (!checkCanAccessModule(session.user, settings, activeModule)) {
+      const nextMod =
+        settings.moduleOrder.find((m) => checkCanAccessModule(session.user, settings, m)) || 'pos';
+      setActiveModule(nextMod);
+    }
+  }, [activeModule, session?.user, settings]);
+
+  const createStaffAccount = async (payload: {
+    username: string;
+    fullName: string;
+    email?: string;
+    role: UserAccount['role'];
+    password: string;
+    pin?: string;
+    customPermissions?: UserCustomPermissions;
+  }) => {
+    const created = await apiRequest<UserAccount>('/api/auth/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    await Promise.all([refreshBootstrap(), refreshAuthStatus()]);
+    notify(`Staff account ${created.fullName} created.`, 'success');
+    return created;
+  };
+
+  const updateStaffAccount = async (
+    userId: string,
+    patch: {
+      fullName?: string;
+      email?: string;
+      role?: UserAccount['role'];
+      isActive?: boolean;
+      newPassword?: string;
+      newPin?: string | null;
+      customPermissions?: UserCustomPermissions;
+    },
+  ) => {
+    const updated = await apiRequest<UserAccount>(`/api/auth/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    if (session?.user.id === updated.id) {
+      setSession((prev) => (prev ? { ...prev, user: updated } : prev));
+    }
+    await Promise.all([refreshBootstrap(), refreshAuthStatus()]);
+    notify(`Updated staff profile for ${updated.fullName}.`, 'success');
+    return updated;
+  };
+
   const saveSettings = async (next: AppSettings) => {
     const stamped: AppSettings = {
       ...next,
@@ -578,7 +833,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const canSyncServer =
       isOnline &&
       session &&
-      (session.user.role === 'admin' || session.user.role === 'manager');
+      checkHasPermission(session.user, settings, 'manage_settings');
 
     if (canSyncServer) {
       try {
@@ -618,6 +873,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await enqueueOfflineMutation(mut);
       setOutbox(await getOutboxMutations());
       setTransactions((prev) => [offlineTxn, ...prev]);
+      if (offlineTxn.type === 'sale' && offlineTxn.customerId) {
+        const redeemed = Math.max(0, Math.floor(offlineTxn.loyaltyPointsRedeemed ?? 0));
+        const earned = Math.max(0, Math.floor(offlineTxn.loyaltyPointsEarned ?? 0));
+        setCustomers((prev) =>
+          prev.map((c) =>
+            c.id === offlineTxn.customerId
+              ? {
+                  ...c,
+                  loyaltyPoints: Math.max(0, c.loyaltyPoints - redeemed + earned),
+                  totalSpent: Number((c.totalSpent + offlineTxn.amountPaid).toFixed(2)),
+                  outstandingBalance: Number((c.outstandingBalance + offlineTxn.balanceDue).toFixed(2)),
+                }
+              : c,
+          ),
+        );
+      }
       notify('Offline mode: transaction queued safely for sync.', 'info');
       return { transaction: offlineTxn, queuedOffline: true };
     }
@@ -650,6 +921,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await enqueueOfflineMutation(mut);
         setOutbox(await getOutboxMutations());
         setTransactions((prev) => [offlineTxn, ...prev]);
+        if (offlineTxn.type === 'sale' && offlineTxn.customerId) {
+          const redeemed = Math.max(0, Math.floor(offlineTxn.loyaltyPointsRedeemed ?? 0));
+          const earned = Math.max(0, Math.floor(offlineTxn.loyaltyPointsEarned ?? 0));
+          setCustomers((prev) =>
+            prev.map((c) =>
+              c.id === offlineTxn.customerId
+                ? {
+                    ...c,
+                    loyaltyPoints: Math.max(0, c.loyaltyPoints - redeemed + earned),
+                    totalSpent: Number((c.totalSpent + offlineTxn.amountPaid).toFixed(2)),
+                    outstandingBalance: Number((c.outstandingBalance + offlineTxn.balanceDue).toFixed(2)),
+                  }
+                : c,
+            ),
+          );
+        }
         notify('Connection lost: transaction queued for automatic sync.', 'info');
         return { transaction: offlineTxn, queuedOffline: true };
       }
@@ -667,6 +954,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
+    await refreshBootstrap();
     setTransactions((prev) => prev.map((t) => (t.id === id ? updated : t)));
     notify('Transaction voided.', 'info');
   };
@@ -1562,11 +1850,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPlatformPreview,
     fullScreenCashier,
     setFullScreenCashier,
+    helpToolkitOpen,
+    setHelpToolkitOpen,
+    toggleHelpToolkit,
     isOnline,
     isSyncing,
     pendingSyncCount: outbox.length,
     lastSyncedAt,
     outbox,
+    offlineDbStatus,
+    syncError,
+    lastSyncEvent,
+    dismissSyncEvent,
+    refreshOfflineDbStatus,
+    dismissOutboxMutation,
     syncNow,
     loadingData,
     dataError,
@@ -1618,6 +1915,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loginWithPassword,
     loginWithPin,
     logout,
+    hasPermission,
+    canAccessModule,
+    createStaffAccount,
+    updateStaffAccount,
     refreshBootstrap,
     saveSettings,
     setThemeMode,

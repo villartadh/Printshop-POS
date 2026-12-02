@@ -312,3 +312,231 @@ export function computeProfitAndLossReport(params: {
     })),
   };
 }
+
+export interface DailyRevenuePoint {
+  date: string;
+  label: string;
+  revenue: number;
+  cashReceived: number;
+  expenses: number;
+  netCashFlow: number;
+  netProfit: number;
+  orderCount: number;
+  avgOrderValue: number;
+  rollingAvg7d: number;
+}
+
+export interface DailyRevenueSummary {
+  days: DailyRevenuePoint[];
+  totalRevenue: number;
+  totalCashReceived: number;
+  totalExpenses: number;
+  totalOrders: number;
+  activeSalesDays: number;
+  averageDailyRevenue: number;
+  peakDay: DailyRevenuePoint | null;
+  growthPercent: number | null;
+}
+
+function toUtcDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function parseUtcDateKeyMs(dateKey: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return Number.NaN;
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+}
+
+function formatUtcDateLabel(utcMidnightMs: number): string {
+  return new Date(utcMidnightMs).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/**
+ * Aggregates valid posted sales and operating expenses by calendar day
+ * over a continuous window (defaulting to the last 30 days) with zero-filled
+ * days and a 7-day trailing moving average for trend visualization.
+ */
+export function computeDailyRevenueSeries(params: {
+  transactions: Transaction[];
+  expenses?: ExpenseRecord[];
+  days?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  nowMs?: number;
+}): DailyRevenueSummary {
+  const {
+    transactions,
+    expenses = [],
+    days = 30,
+    dateFrom,
+    dateTo,
+    nowMs = Date.now(),
+  } = params;
+
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const todayUtcKey = toUtcDateKey(safeNowMs);
+  const todayUtcMs = parseUtcDateKeyMs(todayUtcKey);
+
+  const clampedDays = Math.max(1, Math.min(366, Math.round(Number(days) || 30)));
+  let startMs = todayUtcMs - (clampedDays - 1) * 86400000;
+  let endMs = todayUtcMs;
+
+  if (dateFrom && dateTo) {
+    const parsedFrom = parseUtcDateKeyMs(dateFrom);
+    const parsedTo = parseUtcDateKeyMs(dateTo);
+    if (Number.isFinite(parsedFrom) && Number.isFinite(parsedTo)) {
+      startMs = Math.min(parsedFrom, parsedTo);
+      endMs = Math.max(parsedFrom, parsedTo);
+      const maxSpanMs = 365 * 86400000;
+      if (endMs - startMs > maxSpanMs) {
+        startMs = endMs - maxSpanMs;
+      }
+    }
+  }
+
+  const bucketMap = new Map<
+    string,
+    {
+      date: string;
+      label: string;
+      revenue: number;
+      cashReceived: number;
+      materialCost: number;
+      expenses: number;
+      orderCount: number;
+    }
+  >();
+
+  const dayKeys: string[] = [];
+  for (let cursor = startMs; cursor <= endMs; cursor += 86400000) {
+    const key = toUtcDateKey(cursor);
+    dayKeys.push(key);
+    bucketMap.set(key, {
+      date: key,
+      label: formatUtcDateLabel(cursor),
+      revenue: 0,
+      cashReceived: 0,
+      materialCost: 0,
+      expenses: 0,
+      orderCount: 0,
+    });
+  }
+
+  for (const t of transactions) {
+    if (!t || t.type !== 'sale') continue;
+    if (t.paymentStatus === 'voided' || t.paymentStatus === 'refunded') continue;
+
+    const ts = parseTimestampMs(t.createdAt);
+    const key = Number.isFinite(ts)
+      ? toUtcDateKey(ts)
+      : /^\d{4}-\d{2}-\d{2}/.test(t.createdAt || '')
+        ? t.createdAt.slice(0, 10)
+        : '';
+    const bucket = key ? bucketMap.get(key) : undefined;
+    if (!bucket) continue;
+
+    const rev = safeNonNegative(t.totalAmount);
+    const paid = safeNonNegative(t.amountPaid);
+    const cost = Array.isArray(t.items)
+      ? t.items.reduce((sum, item) => sum + safeNonNegative(item?.costTotal), 0)
+      : 0;
+
+    bucket.revenue = roundCurrency(bucket.revenue + rev);
+    bucket.cashReceived = roundCurrency(bucket.cashReceived + paid);
+    bucket.materialCost = roundCurrency(bucket.materialCost + cost);
+    bucket.orderCount += 1;
+  }
+
+  for (const e of expenses) {
+    if (!e) continue;
+    const rawDate = e.expenseDate || e.createdAt || '';
+    let key = '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      key = rawDate;
+    } else {
+      const ts = parseTimestampMs(rawDate);
+      if (Number.isFinite(ts)) {
+        key = toUtcDateKey(ts);
+      }
+    }
+    const bucket = key ? bucketMap.get(key) : undefined;
+    if (!bucket) continue;
+    bucket.expenses = roundCurrency(bucket.expenses + safeNonNegative(e.amount));
+  }
+
+  const dailyPoints: DailyRevenuePoint[] = [];
+  let totalRevenue = 0;
+  let totalCashReceived = 0;
+  let totalExpenses = 0;
+  let totalOrders = 0;
+  let activeSalesDays = 0;
+  let peakDay: DailyRevenuePoint | null = null;
+
+  for (let i = 0; i < dayKeys.length; i++) {
+    const b = bucketMap.get(dayKeys[i])!;
+    const netCashFlow = roundCurrency(b.cashReceived - b.expenses);
+    const netProfit = roundCurrency(b.revenue - b.materialCost - b.expenses);
+    const avgOrderValue = b.orderCount > 0 ? roundCurrency(b.revenue / b.orderCount) : 0;
+
+    const windowStart = Math.max(0, i - 6);
+    let rollingSum = b.revenue;
+    for (let j = windowStart; j < i; j++) {
+      rollingSum += dailyPoints[j].revenue;
+    }
+    const rollingAvg7d = roundCurrency(rollingSum / (i - windowStart + 1));
+
+    const point: DailyRevenuePoint = {
+      date: b.date,
+      label: b.label,
+      revenue: b.revenue,
+      cashReceived: b.cashReceived,
+      expenses: b.expenses,
+      netCashFlow,
+      netProfit,
+      orderCount: b.orderCount,
+      avgOrderValue,
+      rollingAvg7d,
+    };
+
+    dailyPoints.push(point);
+    totalRevenue = roundCurrency(totalRevenue + point.revenue);
+    totalCashReceived = roundCurrency(totalCashReceived + point.cashReceived);
+    totalExpenses = roundCurrency(totalExpenses + point.expenses);
+    totalOrders += point.orderCount;
+    if (point.orderCount > 0) activeSalesDays += 1;
+    if (point.revenue > 0 && (!peakDay || point.revenue > peakDay.revenue)) {
+      peakDay = point;
+    }
+  }
+
+  const averageDailyRevenue =
+    dailyPoints.length > 0 ? roundCurrency(totalRevenue / dailyPoints.length) : 0;
+
+  let growthPercent: number | null = null;
+  if (dailyPoints.length >= 4) {
+    const mid = Math.floor(dailyPoints.length / 2);
+    const firstHalf = dailyPoints.slice(0, mid).reduce((s, p) => s + p.revenue, 0);
+    const secondHalf = dailyPoints.slice(mid).reduce((s, p) => s + p.revenue, 0);
+    if (firstHalf > 0) {
+      growthPercent = Number((((secondHalf - firstHalf) / firstHalf) * 100).toFixed(1));
+    }
+  }
+
+  return {
+    days: dailyPoints,
+    totalRevenue,
+    totalCashReceived,
+    totalExpenses,
+    totalOrders,
+    activeSalesDays,
+    averageDailyRevenue,
+    peakDay,
+    growthPercent,
+  };
+}
+

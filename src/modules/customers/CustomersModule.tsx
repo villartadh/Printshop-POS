@@ -1,11 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Wallet } from 'lucide-react';
+import { CreditCard, Eye, Plus, QrCode, Wallet } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
-import type { Customer, CustomerGroup } from '../../shared/types.ts';
+import type { Customer, CustomerGroup, Transaction } from '../../shared/types.ts';
 import { Button, Card, Input, Select, StatusIndicator } from '../../components/ui/Primitives.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
+import { Loyalty } from '../../components/customers/Loyalty.tsx';
+import { PrintableLoyaltyCardModal } from '../../components/customers/PrintableLoyaltyCardModal.tsx';
+import { LoyaltyQrScannerModal } from '../../components/customers/LoyaltyQrScannerModal.tsx';
+import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
 
 export const CustomersModule: React.FC = () => {
   const {
@@ -15,13 +19,19 @@ export const CustomersModule: React.FC = () => {
     printJobs,
     createCustomer,
     collectCustomerBalance,
+    hasPermission,
+    notify,
   } = useApp();
   const taxCurr = settings.taxAndCurrency;
+  const canManageCustomers = hasPermission ? hasPermission('manage_customers') : true;
 
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Customer | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [payAmount, setPayAmount] = useState('');
+  const [previewTxn, setPreviewTxn] = useState<Transaction | null>(null);
+  const [cardTarget, setCardTarget] = useState<Customer | null>(null);
+  const [qrScanOpen, setQrScanOpen] = useState(false);
 
   // Add customer form
   const [name, setName] = useState('');
@@ -63,13 +73,25 @@ export const CustomersModule: React.FC = () => {
     setAddOpen(false);
   };
 
+  const activeSelected = useMemo(
+    () => (selected ? customers.find((c) => c.id === selected.id) || selected : null),
+    [customers, selected],
+  );
+
   const selectedTxns = useMemo(
-    () => (selected ? transactions.filter((t) => t.customerId === selected.id) : []),
-    [selected, transactions],
+    () =>
+      activeSelected
+        ? transactions.filter(
+            (t) =>
+              t.customerId === activeSelected.id ||
+              t.customerReference?.customerId === activeSelected.id,
+          )
+        : [],
+    [activeSelected, transactions],
   );
   const selectedJobs = useMemo(
-    () => (selected ? printJobs.filter((j) => j.customerId === selected.id) : []),
-    [selected, printJobs],
+    () => (activeSelected ? printJobs.filter((j) => j.customerId === activeSelected.id) : []),
+    [activeSelected, printJobs],
   );
 
   return (
@@ -81,10 +103,28 @@ export const CustomersModule: React.FC = () => {
             Manage client profiles, group discounts, loyalty points, and account receivables
           </p>
         </div>
-        <Button size="sm" onClick={() => setAddOpen(true)}>
-          <Plus className="w-4 h-4" />
-          Add Customer
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setQrScanOpen(true)}>
+            <QrCode className="w-4 h-4" />
+            Scan Loyalty QR
+          </Button>
+          {customers.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCardTarget(activeSelected || customers[0])}
+            >
+              <CreditCard className="w-4 h-4" />
+              Loyalty Card
+            </Button>
+          )}
+          {canManageCustomers && (
+            <Button size="sm" onClick={() => setAddOpen(true)}>
+              <Plus className="w-4 h-4" />
+              Add Customer
+            </Button>
+          )}
+        </div>
       </div>
 
       <Input
@@ -148,42 +188,52 @@ export const CustomersModule: React.FC = () => {
 
       {/* Customer Detail Modal */}
       <Modal
-        open={Boolean(selected)}
+        open={Boolean(activeSelected)}
         onClose={() => setSelected(null)}
-        title={selected?.name || ''}
+        title={activeSelected?.name || ''}
         subtitle={
-          selected ? `${selected.group.toUpperCase()} · ${selected.discountPercent}% Group Discount` : ''
+          activeSelected
+            ? `${activeSelected.group.toUpperCase()} · ${activeSelected.discountPercent}% Group Discount`
+            : ''
         }
         maxWidth="lg"
       >
-        {selected && (
+        {activeSelected && (
           <div className="space-y-4">
             <div className="grid grid-cols-3 gap-3">
               <Card>
                 <div className="text-xs text-[var(--pos-text-muted)]">Loyalty Points</div>
-                <div className="text-lg font-bold font-mono-num mt-0.5">{selected.loyaltyPoints}</div>
+                <div className="text-lg font-bold font-mono-num mt-0.5">{activeSelected.loyaltyPoints}</div>
               </Card>
               <Card>
                 <div className="text-xs text-[var(--pos-text-muted)]">Total Spend</div>
                 <div className="text-lg font-bold font-mono-num mt-0.5">
-                  {formatCurrency(selected.totalSpent, taxCurr)}
+                  {formatCurrency(activeSelected.totalSpent, taxCurr)}
                 </div>
               </Card>
               <Card>
                 <div className="text-xs text-[var(--pos-text-muted)]">Outstanding</div>
                 <div className="text-lg font-bold font-mono-num text-[#D97706] mt-0.5">
-                  {formatCurrency(selected.outstandingBalance, taxCurr)}
+                  {formatCurrency(activeSelected.outstandingBalance, taxCurr)}
                 </div>
               </Card>
             </div>
 
-            {selected.outstandingBalance > 0 && (
+            <Loyalty
+              customer={activeSelected}
+              transactions={transactions}
+              taxCurrency={taxCurr}
+              onPreviewTransaction={(txn) => setPreviewTxn(txn)}
+              onGenerateCard={() => setCardTarget(activeSelected)}
+            />
+
+            {canManageCustomers && activeSelected.outstandingBalance > 0 && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   const amt = Number(payAmount) || 0;
                   if (amt <= 0) return;
-                  await collectCustomerBalance(selected.id, amt);
+                  await collectCustomerBalance(activeSelected.id, amt);
                   setSelected(null);
                 }}
                 className="p-3.5 rounded-lg border border-[var(--pos-border)] bg-slate-50/60 dark:bg-slate-900/40 flex flex-wrap items-end gap-3"
@@ -194,7 +244,7 @@ export const CustomersModule: React.FC = () => {
                     type="number"
                     min="1"
                     step="0.01"
-                    max={selected.outstandingBalance}
+                    max={activeSelected.outstandingBalance}
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
                   />
@@ -218,14 +268,26 @@ export const CustomersModule: React.FC = () => {
                     selectedTxns.map((t) => (
                       <div
                         key={t.id}
-                        className="text-xs p-2 rounded border border-[var(--pos-border)] flex justify-between"
+                        className="text-xs p-2 rounded border border-[var(--pos-border)] flex items-center justify-between gap-2"
                       >
-                        <span>
+                        <div className="min-w-0 truncate">
                           {t.receiptNumber} · {new Date(t.createdAt).toLocaleDateString()}
-                        </span>
-                        <span className="font-mono-num font-semibold">
-                          {formatCurrency(t.totalAmount, taxCurr)}
-                        </span>
+                          {(t.loyaltyPointsEarned ?? 0) > 0 ? ` · +${t.loyaltyPointsEarned} pts` : ''}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono-num font-semibold">
+                            {formatCurrency(t.totalAmount, taxCurr)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewTxn(t)}
+                            aria-label={`Preview receipt ${t.receiptNumber}`}
+                            title="Preview receipt"
+                            className="p-1 rounded border border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-primary)] hover:border-[var(--pos-primary)] cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -298,6 +360,34 @@ export const CustomersModule: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <ReceiptModal
+        open={Boolean(previewTxn)}
+        onClose={() => setPreviewTxn(null)}
+        transaction={previewTxn}
+      />
+
+      <PrintableLoyaltyCardModal
+        open={Boolean(cardTarget)}
+        onClose={() => setCardTarget(null)}
+        customer={cardTarget}
+        customers={customers}
+        onSelectCustomer={(cust) => setCardTarget(cust)}
+        branding={settings.branding}
+        taxCurrency={taxCurr}
+        onNotify={notify}
+      />
+
+      <LoyaltyQrScannerModal
+        open={qrScanOpen}
+        onClose={() => setQrScanOpen(false)}
+        customers={customers}
+        onCustomerMatched={(cust) => {
+          setSelected(cust);
+          setPayAmount(String(cust.outstandingBalance || ''));
+        }}
+        onNotify={notify}
+      />
     </div>
   );
 };

@@ -1,21 +1,11 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Camera,
-  CameraOff,
   CheckCircle2,
-  ImageUp,
   Link2,
   PackagePlus,
-  QrCode,
-  RefreshCw,
+  Plus,
   ScanBarcode,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
-import {
-  Html5Qrcode,
-  Html5QrcodeSupportedFormats,
-} from 'html5-qrcode';
 import type {
   InventoryItem,
   StockAdjustmentPayload,
@@ -38,6 +28,7 @@ import {
 } from '../../shared/barcodeScannerMatch.ts';
 import { Button, Card, Input, Select, StatusIndicator } from '../ui/Primitives.tsx';
 import { Modal } from '../ui/Overlays.tsx';
+import { Html5BarcodeScanner, playBarcodeBeep } from './Html5BarcodeScanner.tsx';
 
 export interface BarcodeReceivingScannerModalProps {
   open: boolean;
@@ -47,13 +38,16 @@ export interface BarcodeReceivingScannerModalProps {
   canEditCatalog?: boolean;
   onAdjustStock: (itemId: string, payload: StockAdjustmentPayload) => Promise<StockMovement>;
   onAssignBarcode?: (itemId: string, barcode: string) => Promise<InventoryItem>;
+  onCreateItemWithBarcode?: (barcode: string) => void;
   onNotify?: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
-interface CameraOption {
-  id: string;
-  label: string;
-}
+const MATCH_METHOD_LABELS: Record<ScanMatchMethod, string> = {
+  barcode: 'Matched by Barcode',
+  sku: 'Matched by SKU',
+  supplier_sku: 'Matched by Vendor SKU',
+  id: 'Matched by Item ID',
+};
 
 interface SessionReceiveEntry {
   id: string;
@@ -70,60 +64,9 @@ interface SessionReceiveEntry {
   timestamp: string;
 }
 
-const SUPPORTED_SCAN_FORMATS: Html5QrcodeSupportedFormats[] = [
-  Html5QrcodeSupportedFormats.QR_CODE,
-  Html5QrcodeSupportedFormats.CODE_128,
-  Html5QrcodeSupportedFormats.CODE_39,
-  Html5QrcodeSupportedFormats.CODE_93,
-  Html5QrcodeSupportedFormats.EAN_13,
-  Html5QrcodeSupportedFormats.EAN_8,
-  Html5QrcodeSupportedFormats.UPC_A,
-  Html5QrcodeSupportedFormats.UPC_E,
-  Html5QrcodeSupportedFormats.ITF,
-  Html5QrcodeSupportedFormats.CODABAR,
-  Html5QrcodeSupportedFormats.DATA_MATRIX,
-  Html5QrcodeSupportedFormats.PDF_417,
-  Html5QrcodeSupportedFormats.AZTEC,
-];
-
-const MATCH_METHOD_LABELS: Record<ScanMatchMethod, string> = {
-  barcode: 'Matched by Barcode',
-  sku: 'Matched by SKU',
-  supplier_sku: 'Matched by Vendor SKU',
-  id: 'Matched by Item ID',
-};
-
 function defaultReceivingReference(): string {
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   return `RCV-${stamp}`;
-}
-
-function playScanTone(success: boolean) {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(success ? 880 : 340, ctx.currentTime);
-    if (success) {
-      osc.frequency.setValueAtTime(1180, ctx.currentTime + 0.06);
-    }
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.16);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 250);
-  } catch {
-    // Ignore audio context restrictions
-  }
 }
 
 export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModalProps> = ({
@@ -134,31 +77,12 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
   canEditCatalog = false,
   onAdjustStock,
   onAssignBarcode,
+  onCreateItemWithBarcode,
   onNotify,
 }) => {
-  const rawId = useId();
-  const scannerRegionId = useMemo(
-    () => `barcode-scanner-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-    [rawId],
-  );
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const scannerRef = useRef<Html5Qrcode | null>(null);
   const isMountedRef = useRef(true);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
-  const handleScannedTextRef = useRef<(rawText: string, source: 'camera' | 'file' | 'manual') => void>(
-    () => {},
-  );
-
-  // Camera state
-  const [cameras, setCameras] = useState<CameraOption[]>([]);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
-  const [cameraStatus, setCameraStatus] = useState<
-    'idle' | 'starting' | 'active' | 'error'
-  >('idle');
-  const [cameraError, setCameraError] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [scanningFile, setScanningFile] = useState(false);
 
   // Manual / USB barcode input
   const [manualCode, setManualCode] = useState('');
@@ -190,151 +114,16 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
     };
   }, []);
 
-  const stopCamera = useCallback(async () => {
-    const instance = scannerRef.current;
-    if (!instance) {
-      if (isMountedRef.current) setCameraStatus('idle');
-      return;
-    }
-    try {
-      if (instance.isScanning) {
-        await instance.stop();
-      }
-    } catch {
-      // Ignore stop errors if already stopped
-    }
-    try {
-      instance.clear();
-    } catch {
-      // Ignore clear errors
-    }
-    if (isMountedRef.current) {
-      setCameraStatus('idle');
-    }
-  }, []);
-
-  const ensureScannerInstance = useCallback(() => {
-    if (!scannerRef.current) {
-      scannerRef.current = new Html5Qrcode(scannerRegionId, {
-        verbose: false,
-        formatsToSupport: SUPPORTED_SCAN_FORMATS,
-        useBarCodeDetectorIfSupported: true,
-      });
-    }
-    return scannerRef.current;
-  }, [scannerRegionId]);
-
-  const startCamera = useCallback(
-    async (preferredCameraId?: string) => {
-      if (!open) return;
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices ||
-        typeof navigator.mediaDevices.getUserMedia !== 'function'
-      ) {
-        setCameraStatus('error');
-        setCameraError(
-          'Camera access is unavailable in this browser context. Use Image Upload or Manual / USB Barcode Input below.',
-        );
-        return;
-      }
-
-      setCameraStatus('starting');
-      setCameraError(null);
-
-      try {
-        await stopCamera();
-        const instance = ensureScannerInstance();
-
-        let cameraTarget: string | MediaTrackConstraints = { facingMode: 'environment' };
-        let activeCamId = preferredCameraId || selectedCameraId;
-
-        try {
-          const detected = await Html5Qrcode.getCameras();
-          if (isMountedRef.current && detected.length > 0) {
-            const mapped = detected.map((cam, idx) => ({
-              id: cam.id,
-              label: cam.label || `Camera ${idx + 1}`,
-            }));
-            setCameras(mapped);
-            if (!activeCamId || !mapped.some((c) => c.id === activeCamId)) {
-              const rearCam = mapped.find((c) =>
-                /(back|rear|environment)/i.test(c.label),
-              );
-              activeCamId = (rearCam ?? mapped[0]).id;
-              setSelectedCameraId(activeCamId);
-            }
-            cameraTarget = activeCamId;
-          }
-        } catch {
-          // Proceed with facingMode constraint if camera enumeration fails prior to permission grant
-        }
-
-        await instance.start(
-          cameraTarget,
-          {
-            fps: 12,
-            qrbox: (viewfinderWidth, viewfinderHeight) => ({
-              width: Math.max(180, Math.min(310, Math.floor(viewfinderWidth * 0.82))),
-              height: Math.max(110, Math.min(185, Math.floor(viewfinderHeight * 0.62))),
-            }),
-            aspectRatio: 4 / 3,
-          },
-          (decodedText) => {
-            handleScannedTextRef.current(decodedText, 'camera');
-          },
-          () => {
-            // Ignore frame-by-frame decode misses while scanning
-          },
-        );
-
-        if (isMountedRef.current) {
-          setCameraStatus('active');
-        }
-      } catch (err) {
-        if (!isMountedRef.current) return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Unable to start device camera.';
-        setCameraStatus('error');
-        setCameraError(
-          /Permission|NotAllowed|denied/i.test(msg)
-            ? 'Camera permission was denied. Allow camera access in your browser or use Image Upload / Manual Barcode Input.'
-            : /NotFound|Requested device not found/i.test(msg)
-              ? 'No camera device detected. You can upload a barcode photo or enter/scan a code below.'
-              : msg,
-        );
-      }
-    },
-    [open, selectedCameraId, stopCamera, ensureScannerInstance],
-  );
-
-  // Stop & reset cleanly on modal open/close
+  // Reset form state cleanly on modal open
   useEffect(() => {
-    if (!open) {
-      void stopCamera();
-      scannerRef.current = null;
-      return;
-    }
-
+    if (!open) return;
     setReference(defaultReceivingReference());
     setScanResult(null);
     setManualCode('');
     setReceiveNote('');
     setLinkItemId(inventory[0]?.id ?? '');
     lastScanRef.current = { code: '', at: 0 };
-
-    const timer = window.setTimeout(() => {
-      void startCamera();
-    }, 120);
-
-    return () => {
-      window.clearTimeout(timer);
-      void stopCamera();
-      scannerRef.current = null;
-    };
-    // Intentionally run lifecycle on open/close only
+    // Intentionally reset on open only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -400,7 +189,7 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
       setManualCode(match.normalizedCode || trimmed);
 
       if (soundEnabled) {
-        playScanTone(Boolean(match.item));
+        playBarcodeBeep(Boolean(match.item));
       }
 
       if (!match.item) {
@@ -460,10 +249,6 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
     ],
   );
 
-  useEffect(() => {
-    handleScannedTextRef.current = handleScannedText;
-  }, [handleScannedText]);
-
   const liveMatchedItem = useMemo(() => {
     if (!scanResult?.item) return null;
     return inventory.find((i) => i.id === scanResult.item?.id) ?? scanResult.item;
@@ -473,34 +258,6 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
     e.preventDefault();
     if (!manualCode.trim()) return;
     handleScannedText(manualCode, 'manual');
-  };
-
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    setScanningFile(true);
-    try {
-      const wasActive = cameraStatus === 'active';
-      if (wasActive) {
-        await stopCamera();
-      }
-      const instance = ensureScannerInstance();
-      const result = await instance.scanFileV2(file, false);
-      handleScannedText(result.decodedText, 'file');
-      if (wasActive) {
-        void startCamera();
-      }
-    } catch {
-      onNotify?.(
-        'No readable barcode or QR code was found in that image.',
-        'error',
-      );
-      if (soundEnabled) playScanTone(false);
-    } finally {
-      if (isMountedRef.current) setScanningFile(false);
-    }
   };
 
   const handleConfirmReceive = async (e: React.FormEvent) => {
@@ -626,167 +383,29 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
         {/* Left Column: Camera Viewport + Image / Manual Input */}
         <div className="lg:col-span-6 space-y-3">
           <Card className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <ScanBarcode className="w-4 h-4 text-[var(--pos-primary)] shrink-0" />
-                <span className="text-sm font-semibold text-[var(--pos-text)] truncate">
-                  Camera Scanner
-                </span>
-                <StatusIndicator
-                  tone={
-                    cameraStatus === 'active'
-                      ? 'success'
-                      : cameraStatus === 'starting'
-                        ? 'warning'
-                        : cameraStatus === 'error'
-                          ? 'error'
-                          : 'neutral'
-                  }
-                  label={
-                    cameraStatus === 'active'
-                      ? 'Live'
-                      : cameraStatus === 'starting'
-                        ? 'Starting...'
-                        : cameraStatus === 'error'
-                          ? 'Unavailable'
-                          : 'Paused'
-                  }
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label={soundEnabled ? 'Mute scan sound' : 'Enable scan sound'}
-                  onClick={() => setSoundEnabled((prev) => !prev)}
-                >
-                  {soundEnabled ? (
-                    <Volume2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <VolumeX className="w-3.5 h-3.5" />
-                  )}
-                </Button>
-                {cameraStatus === 'active' ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void stopCamera()}
-                  >
-                    <CameraOff className="w-3.5 h-3.5" />
-                    Stop Camera
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    loading={cameraStatus === 'starting'}
-                    onClick={() => void startCamera()}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    Start Camera
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            {cameras.length > 1 && (
-              <Select
-                label="Camera Source"
-                value={selectedCameraId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedCameraId(nextId);
-                  if (cameraStatus === 'active') {
-                    void startCamera(nextId);
-                  }
-                }}
-                options={cameras.map((cam) => ({
-                  value: cam.id,
-                  label: cam.label,
-                }))}
-              />
-            )}
-
-            {/* Video mount region */}
-            <div
-              style={{ borderRadius: 'var(--pos-radius)' }}
-              className="relative w-full aspect-[4/3] bg-slate-950 border border-[var(--pos-border)] overflow-hidden flex items-center justify-center"
+            <Html5BarcodeScanner
+              active={open}
+              soundEnabled={soundEnabled}
+              onToggleSound={() => setSoundEnabled((prev) => !prev)}
+              onScan={(decodedText, source) => handleScannedText(decodedText, source)}
+              onError={(msg) => onNotify?.(msg, 'error')}
             >
-              <div
-                id={scannerRegionId}
-                className="w-full h-full [&>video]:w-full [&>video]:h-full [&>video]:object-cover"
-              />
-
-              {cameraStatus !== 'active' && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-5 bg-slate-950/90 text-slate-200 space-y-2.5">
-                  <QrCode className="w-8 h-8 text-slate-400" />
-                  <div className="text-xs font-semibold">
-                    {cameraStatus === 'starting'
-                      ? 'Initializing device camera...'
-                      : cameraStatus === 'error'
-                        ? 'Camera Unavailable'
-                        : 'Camera Stopped'}
-                  </div>
-                  <p className="text-[11px] text-slate-400 max-w-xs leading-relaxed">
-                    {cameraError ||
-                      'Point your camera at a SKU barcode (Code 128 / EAN / UPC) or QR label to look up stock.'}
-                  </p>
-                  {cameraStatus !== 'starting' && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void startCamera()}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      {cameraStatus === 'error' ? 'Retry Camera' : 'Resume Camera'}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Image Upload & Manual / USB Scanner Fallback */}
-            <div className="pt-2 border-t border-[var(--pos-border)] space-y-2.5">
-              <form onSubmit={handleManualLookup} className="flex items-end gap-2">
-                <Input
-                  label="Manual / USB Scanner Input"
-                  placeholder="Scan or type barcode, SKU, or QR payload..."
-                  className="font-mono-num"
-                  value={manualCode}
-                  onChange={(e) => setManualCode(e.target.value)}
-                />
-                <Button type="submit" variant="outline" className="shrink-0">
-                  Lookup
-                </Button>
-              </form>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => void handleFileUpload(e)}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  loading={scanningFile}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <ImageUp className="w-3.5 h-3.5" />
-                  Scan Barcode / QR from Image
-                </Button>
-                <span className="text-[11px] text-[var(--pos-text-muted)]">
-                  Supports Code 128, EAN, UPC &amp; QR
-                </span>
+              {/* Manual / USB Scanner Fallback */}
+              <div className="pt-2 border-t border-[var(--pos-border)]">
+                <form onSubmit={handleManualLookup} className="flex items-end gap-2">
+                  <Input
+                    label="Manual / USB Scanner Input"
+                    placeholder="Scan or type barcode, SKU, or QR payload..."
+                    className="font-mono-num"
+                    value={manualCode}
+                    onChange={(e) => setManualCode(e.target.value)}
+                  />
+                  <Button type="submit" variant="outline" className="shrink-0">
+                    Lookup
+                  </Button>
+                </form>
               </div>
-            </div>
+            </Html5BarcodeScanner>
           </Card>
 
           {/* Batch Receiving Mode Controls */}
@@ -870,39 +489,60 @@ export const BarcodeReceivingScannerModal: React.FC<BarcodeReceivingScannerModal
                 </div>
               </div>
 
-              {canEditCatalog && onAssignBarcode && inventory.length > 0 ? (
-                <div className="space-y-2.5 pt-2 border-t border-[var(--pos-border)]">
-                  <div className="text-xs font-medium text-[var(--pos-text)]">
-                    Assign this scanned code as the barcode for an existing item:
-                  </div>
-                  <Select
-                    label="Select Inventory Item"
-                    value={linkItemId}
-                    onChange={(e) => setLinkItemId(e.target.value)}
-                    options={inventory.map((i) => ({
-                      value: i.id,
-                      label: `${i.name} (${i.sku} · On hand: ${i.quantityOnHand} ${i.unit})`,
-                    }))}
-                  />
-                  <div className="flex justify-end gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setScanResult(null)}
-                    >
-                      Dismiss
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      loading={linkingBarcode}
-                      onClick={() => void handleAssignAndSelect()}
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      Link Barcode to Item
-                    </Button>
-                  </div>
+              {canEditCatalog && (onCreateItemWithBarcode || (onAssignBarcode && inventory.length > 0)) ? (
+                <div className="space-y-3 pt-2 border-t border-[var(--pos-border)]">
+                  {onCreateItemWithBarcode && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--pos-border)]">
+                      <div className="text-xs text-[var(--pos-text-muted)]">
+                        New physical product not yet in inventory?
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => onCreateItemWithBarcode(scanResult.normalizedCode)}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Create New Item with Barcode
+                      </Button>
+                    </div>
+                  )}
+
+                  {onAssignBarcode && inventory.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="text-xs font-medium text-[var(--pos-text)]">
+                        Or assign this scanned code as the barcode for an existing item:
+                      </div>
+                      <Select
+                        label="Select Inventory Item"
+                        value={linkItemId}
+                        onChange={(e) => setLinkItemId(e.target.value)}
+                        options={inventory.map((i) => ({
+                          value: i.id,
+                          label: `${i.name} (${i.sku} · On hand: ${i.quantityOnHand} ${i.unit})`,
+                        }))}
+                      />
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setScanResult(null)}
+                        >
+                          Dismiss
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          loading={linkingBarcode}
+                          onClick={() => void handleAssignAndSelect()}
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          Link Barcode to Item
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs text-[var(--pos-text-muted)]">

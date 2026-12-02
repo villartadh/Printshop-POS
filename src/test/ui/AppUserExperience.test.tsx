@@ -183,6 +183,12 @@ describe('Overall Application User Experience (UX)', () => {
 
     expect(screen.getByText(/Current order \(1\)/i)).toBeInTheDocument();
 
+    // 3b. Preview draft cart receipt before committing payment
+    await user.click(screen.getByRole('button', { name: /Preview Receipt/i }));
+    expect(await screen.findByText('DRAFT PREVIEW — NOT YET RECORDED')).toBeInTheDocument();
+    expect(document.getElementById('printable-document')).not.toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+
     // 4. Open checkout and complete full cash payment
     await user.click(screen.getByRole('button', { name: /Receive payment/i }));
     expect(await screen.findByText('Receive Payment')).toBeInTheDocument();
@@ -269,5 +275,22 @@ describe('Overall Application User Experience (UX)', () => {
 
     // Second bootstrap call succeeds -> POS service cards appear
     expect(await screen.findByText(DEMO_SERVICES[0].name)).toBeInTheDocument();
+  });
+
+  it('does not crash AuthScreen when /api/auth/status omits quickUsers or returns non-JSON HTML', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'Content-Type': 'text/html' }),
+        text: async () => '<!doctype html><html><body>Warmup</body></html>',
+      })) as unknown as typeof fetch,
+    );
+
+    render(<App />);
+
+    expect(await screen.findByRole('button', { name: 'Sign In' })).toBeInTheDocument();
   });
 });

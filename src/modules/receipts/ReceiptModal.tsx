@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
-import { Copy, Download, Printer } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Ban, Copy, Download, Eye, Printer, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import type { PrintJob, ReceiptTemplateConfig, Transaction } from '../../shared/types.ts';
-import { Button, Select } from '../../components/ui/Primitives.tsx';
+import { Button, Input, Select } from '../../components/ui/Primitives.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
 
 interface ReceiptModalProps {
@@ -11,7 +11,14 @@ interface ReceiptModalProps {
   onClose: () => void;
   transaction?: Transaction | null;
   printJob?: PrintJob | null;
+  isDraft?: boolean;
 }
+
+const ZOOM_OPTIONS: Array<{ value: 0.75 | 1 | 1.25; label: string }> = [
+  { value: 0.75, label: '75%' },
+  { value: 1, label: '100%' },
+  { value: 1.25, label: '125%' },
+];
 
 function buildDeterministicMatrix(seed: string): boolean[][] {
   const size = 15;
@@ -40,24 +47,55 @@ function buildDeterministicMatrix(seed: string): boolean[][] {
   return grid;
 }
 
+function resolveInitialDocType(
+  transaction: Transaction | null | undefined,
+  printJob: PrintJob | null | undefined,
+  fallback: ReceiptTemplateConfig['defaultDocumentType'],
+): ReceiptTemplateConfig['defaultDocumentType'] {
+  if (transaction?.type === 'quotation') return 'quotation';
+  if (printJob && !transaction) return 'job_order_slip';
+  return fallback;
+}
+
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   open,
   onClose,
   transaction,
   printJob,
+  isDraft = false,
 }) => {
-  const { settings, notify } = useApp();
+  const { settings, session, hasPermission, voidTransaction, refundTransaction, notify } = useApp();
+  const printableRef = useRef<HTMLDivElement>(null);
+
   const [paperSize, setPaperSize] = useState<ReceiptTemplateConfig['defaultPaperSize']>(
     settings.receiptTemplate.defaultPaperSize,
   );
-  const [docType, setDocType] = useState<ReceiptTemplateConfig['defaultDocumentType']>(
-    transaction?.type === 'quotation'
-      ? 'quotation'
-      : printJob && !transaction
-        ? 'job_order_slip'
-        : settings.receiptTemplate.defaultDocumentType,
+  const [docType, setDocType] = useState<ReceiptTemplateConfig['defaultDocumentType']>(() =>
+    resolveInitialDocType(transaction, printJob, settings.receiptTemplate.defaultDocumentType),
   );
   const [copyMode, setCopyMode] = useState<'customer' | 'internal'>('customer');
+  const [zoom, setZoom] = useState<0.75 | 1 | 1.25>(1);
+  const [pendingAction, setPendingAction] = useState<'void' | 'refund' | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [submittingAction, setSubmittingAction] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setPaperSize(settings.receiptTemplate.defaultPaperSize);
+    setDocType(
+      resolveInitialDocType(transaction, printJob, settings.receiptTemplate.defaultDocumentType),
+    );
+    setCopyMode('customer');
+    setPendingAction(null);
+    setActionReason('');
+  }, [
+    open,
+    transaction?.id,
+    transaction?.type,
+    printJob?.id,
+    settings.receiptTemplate.defaultPaperSize,
+    settings.receiptTemplate.defaultDocumentType,
+  ]);
 
   const docReference =
     transaction?.receiptNumber || printJob?.jobOrderNumber || 'DOC-PREVIEW';
@@ -85,14 +123,34 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const isWide = widthPx >= 500;
   const taxCurr = settings.taxAndCurrency;
 
+  const statusNotice = isDraft
+    ? 'DRAFT PREVIEW — NOT YET RECORDED'
+    : transaction?.paymentStatus === 'voided'
+      ? `VOIDED${transaction.voidReason ? ` · ${transaction.voidReason}` : ''}`
+      : transaction?.paymentStatus === 'refunded'
+        ? `REFUNDED${transaction.refundReason ? ` · ${transaction.refundReason}` : ''}`
+        : transaction?.type === 'quotation'
+          ? 'QUOTATION — NOT AN OFFICIAL RECEIPT'
+          : transaction?.type === 'held'
+            ? 'HELD ORDER — PAYMENT PENDING'
+            : null;
+
   const handlePrint = () => {
+    if (typeof window.print !== 'function') {
+      notify('Browser printing is unavailable in this environment.', 'error');
+      return;
+    }
     window.print();
   };
 
   const handleCopySummary = async () => {
     const total = transaction ? transaction.totalAmount : printJob?.totalAmount || 0;
     const customer = transaction?.customerName || printJob?.customerName || 'Customer';
-    const text = `${settings.branding.businessName}\n${docTitleMap[docType]} #${docReference}\nCustomer: ${customer}\nTotal: ${formatCurrency(total, taxCurr)}`;
+    const taxLine =
+      transaction && transaction.taxAmount > 0
+        ? `\nTax${transaction.taxRegionName ? ` (${transaction.taxRegionName})` : ''}: ${formatCurrency(transaction.taxAmount, taxCurr)}`
+        : '';
+    const text = `${settings.branding.businessName}\n${docTitleMap[docType]} #${docReference}\nCustomer: ${customer}${taxLine}\nTotal: ${formatCurrency(total, taxCurr)}`;
     try {
       await navigator.clipboard.writeText(text);
       notify('Receipt summary copied to clipboard.', 'success');
@@ -101,8 +159,47 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     }
   };
 
+  const canRefund = Boolean(
+    session?.user &&
+      !isDraft &&
+      transaction &&
+      transaction.type === 'sale' &&
+      transaction.paymentStatus !== 'voided' &&
+      transaction.paymentStatus !== 'refunded' &&
+      hasPermission?.('allow_refunds'),
+  );
+  const canVoid = Boolean(
+    session?.user &&
+      !isDraft &&
+      transaction &&
+      transaction.type === 'sale' &&
+      transaction.paymentStatus !== 'voided' &&
+      transaction.paymentStatus !== 'refunded' &&
+      hasPermission?.('allow_voids'),
+  );
+
+  const handleExecuteAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transaction || !pendingAction || !actionReason.trim()) return;
+    setSubmittingAction(true);
+    try {
+      if (pendingAction === 'refund') {
+        await refundTransaction(transaction.id, actionReason.trim());
+      } else {
+        await voidTransaction(transaction.id, actionReason.trim());
+      }
+      setPendingAction(null);
+      setActionReason('');
+      onClose();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to process transaction action.', 'error');
+    } finally {
+      setSubmittingAction(false);
+    }
+  };
+
   const handleDownloadHtml = () => {
-    const el = document.getElementById('printable-document');
+    const el = printableRef.current || document.getElementById('printable-document');
     if (!el) return;
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>${docReference}</title><style>body{font-family:monospace;padding:16px;background:#fff;color:#000;}</style></head><body>${el.innerHTML}</body></html>`;
     const blob = new Blob([html], { type: 'text/html' });
@@ -114,16 +211,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const itemCount = transaction ? transaction.items.length : 1;
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Document & Receipt Preview"
-      subtitle={`${docReference} · ${paperSize} layout`}
+      subtitle={`${docReference} · ${paperSize} (${widthPx}px) · ${itemCount} line item(s)`}
       maxWidth="xl"
       footer={
-        <div className="w-full flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="print-hidden w-full flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => void handleCopySummary()}>
               <Copy className="w-3.5 h-3.5" />
               Share Summary
@@ -132,6 +231,26 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <Download className="w-3.5 h-3.5" />
               Export File
             </Button>
+            {canRefund && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPendingAction((prev) => (prev === 'refund' ? null : 'refund'))}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Refund
+              </Button>
+            )}
+            {canVoid && (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => setPendingAction((prev) => (prev === 'void' ? null : 'void'))}
+              >
+                <Ban className="w-3.5 h-3.5" />
+                Void
+              </Button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <Button variant="secondary" size="sm" onClick={onClose}>
@@ -146,252 +265,392 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <Select
-            label="Document Type"
-            value={docType}
-            onChange={(e) => setDocType(e.target.value as typeof docType)}
-            options={[
-              { value: 'sales_receipt', label: 'Sales Receipt' },
-              { value: 'invoice', label: 'Invoice' },
-              { value: 'quotation', label: 'Quotation' },
-              { value: 'job_order_slip', label: 'Job Order Slip' },
-              { value: 'payment_acknowledgment', label: 'Payment Acknowledgment' },
-            ]}
-          />
-          <Select
-            label="Paper Format"
-            value={paperSize}
-            onChange={(e) => setPaperSize(e.target.value as typeof paperSize)}
-            options={[
-              { value: '58mm', label: '58mm Thermal' },
-              { value: '80mm', label: '80mm Thermal' },
-              { value: 'A4', label: 'A4 Sheet' },
-              { value: 'Letter', label: 'US Letter' },
-              { value: 'Custom', label: `Custom (${settings.receiptTemplate.customWidthMm}mm)` },
-            ]}
-          />
-          <Select
-            label="Copy Mode"
-            value={copyMode}
-            onChange={(e) => setCopyMode(e.target.value as 'customer' | 'internal')}
-            options={[
-              { value: 'customer', label: 'Customer Copy' },
-              { value: 'internal', label: 'Internal Production Copy' },
-            ]}
-          />
+        {/* Controls (hidden during @media print) */}
+        <div className="print-hidden space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Document Type"
+              value={docType}
+              onChange={(e) => setDocType(e.target.value as typeof docType)}
+              options={[
+                { value: 'sales_receipt', label: 'Sales Receipt' },
+                { value: 'invoice', label: 'Invoice' },
+                { value: 'quotation', label: 'Quotation' },
+                { value: 'job_order_slip', label: 'Job Order Slip' },
+                { value: 'payment_acknowledgment', label: 'Payment Acknowledgment' },
+              ]}
+            />
+            <Select
+              label="Paper Format"
+              value={paperSize}
+              onChange={(e) => setPaperSize(e.target.value as typeof paperSize)}
+              options={[
+                { value: '58mm', label: '58mm Thermal' },
+                { value: '80mm', label: '80mm Thermal' },
+                { value: 'A4', label: 'A4 Sheet' },
+                { value: 'Letter', label: 'US Letter' },
+                { value: 'Custom', label: `Custom (${settings.receiptTemplate.customWidthMm}mm)` },
+              ]}
+            />
+            <Select
+              label="Copy Mode"
+              value={copyMode}
+              onChange={(e) => setCopyMode(e.target.value as 'customer' | 'internal')}
+              options={[
+                { value: 'customer', label: 'Customer Copy' },
+                { value: 'internal', label: 'Internal Production Copy' },
+              ]}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)]/60 text-xs">
+            <div className="flex items-center gap-2 text-[var(--pos-text-muted)]">
+              <Eye className="w-3.5 h-3.5 text-[var(--pos-primary)] shrink-0" />
+              <span>
+                Live print preview · Verify layout and paper width before printing
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Preview zoom"
+              className="flex items-center gap-1 p-0.5 rounded-md bg-[var(--pos-surface)] border border-[var(--pos-border)]"
+            >
+              {ZOOM_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setZoom(opt.value)}
+                  aria-pressed={zoom === opt.value}
+                  className={`px-2 py-0.5 rounded text-[11px] font-mono-num font-medium cursor-pointer transition-colors ${
+                    zoom === opt.value
+                      ? 'bg-[var(--pos-primary)] text-white'
+                      : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {pendingAction && (
+            <form
+              onSubmit={handleExecuteAction}
+              className="p-3 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)] flex flex-wrap items-end gap-2.5"
+            >
+              <div className="flex-1 min-w-[200px]">
+                <Input
+                  label={pendingAction === 'refund' ? 'Refund Reason' : 'Void Reason'}
+                  placeholder={
+                    pendingAction === 'refund'
+                      ? 'e.g. Print quality issue / customer return'
+                      : 'e.g. Duplicate order or entered wrong items'
+                  }
+                  value={actionReason}
+                  onChange={(e) => setActionReason(e.target.value)}
+                  required
+                />
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setPendingAction(null);
+                  setActionReason('');
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant={pendingAction === 'void' ? 'danger' : 'primary'}
+                size="sm"
+                loading={submittingAction}
+              >
+                Confirm {pendingAction === 'refund' ? 'Refund' : 'Void'}
+              </Button>
+            </form>
+          )}
         </div>
 
-        <div className="bg-slate-100 dark:bg-slate-900/70 p-4 rounded-xl flex justify-center overflow-x-auto border border-[var(--pos-border)]">
+        {/* Print Preview Stage — #printable-document matches index.css @media print rules */}
+        <div className="bg-slate-100 dark:bg-slate-900/70 p-4 sm:p-6 rounded-xl flex justify-center overflow-x-auto border border-[var(--pos-border)]">
           <div
-            id="printable-document"
-            style={{ width: `${widthPx}px` }}
-            className={`bg-white text-slate-900 border border-slate-300 shadow-sm ${
-              isWide ? 'p-8 text-xs' : 'p-4 text-[11px]'
-            } font-mono leading-relaxed`}
+            className="receipt-preview-stage origin-top transition-transform duration-150"
+            style={{
+              transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+              width: zoom !== 1 ? `${Math.round(widthPx * zoom)}px` : undefined,
+            }}
           >
-            <div className="text-center border-b border-dashed border-slate-300 pb-3 mb-3">
-              {settings.branding.showLogoOnReceipt && settings.branding.logoDataUrl && (
-                <img
-                  src={settings.branding.logoDataUrl}
-                  alt={settings.branding.businessName}
-                  className="h-10 mx-auto mb-2 object-contain"
-                  referrerPolicy="no-referrer"
-                />
+            <div
+              id="printable-document"
+              ref={printableRef}
+              style={{ width: `${widthPx}px` }}
+              className={`bg-white text-slate-900 border border-slate-300 shadow-sm ${
+                isWide ? 'p-8 text-xs' : 'p-4 text-[11px]'
+              } font-mono-num leading-relaxed`}
+            >
+              {statusNotice && (
+                <div className="break-inside-avoid mb-3 py-1 px-2 border border-dashed border-slate-700 text-center text-[10px] font-bold tracking-wider uppercase text-slate-900">
+                  {statusNotice}
+                </div>
               )}
-              <div className="font-bold text-sm">{settings.branding.businessName}</div>
-              <div className="text-slate-600">{settings.branding.address}</div>
-              <div className="text-slate-600">
-                {settings.branding.phone} · {settings.branding.email}
-              </div>
-              {settings.branding.taxRegistrationNumber && (
+
+              <div className="break-inside-avoid text-center border-b border-dashed border-slate-300 pb-3 mb-3">
+                {settings.branding.showLogoOnReceipt && settings.branding.logoDataUrl && (
+                  <img
+                    src={settings.branding.logoDataUrl}
+                    alt={settings.branding.businessName}
+                    className="h-10 mx-auto mb-2 object-contain"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <div className="font-bold text-sm">{settings.branding.businessName}</div>
+                <div className="text-slate-600">{settings.branding.address}</div>
                 <div className="text-slate-600">
-                  {settings.branding.taxIdLabel}: {settings.branding.taxRegistrationNumber}
+                  {settings.branding.phone} · {settings.branding.email}
                 </div>
-              )}
-              <div className="mt-2 font-bold tracking-wide text-slate-900">
-                {docTitleMap[docType]}
+                {settings.branding.taxRegistrationNumber && (
+                  <div className="text-slate-600">
+                    {settings.branding.taxIdLabel}: {settings.branding.taxRegistrationNumber}
+                  </div>
+                )}
+                <div className="mt-2 font-bold tracking-wide text-slate-900">
+                  {docTitleMap[docType]}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {copyMode === 'internal' ? 'INTERNAL PRODUCTION COPY' : 'CUSTOMER COPY'}
+                </div>
               </div>
-              <div className="text-[10px] text-slate-500">
-                {copyMode === 'internal' ? 'INTERNAL PRODUCTION COPY' : 'CUSTOMER COPY'}
-              </div>
-            </div>
 
-            <div className="space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
-              <div className="flex justify-between">
-                <span>Ref #:</span>
-                <span className="font-bold">{docReference}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Date:</span>
-                <span>
-                  {new Date(
-                    transaction?.createdAt || printJob?.createdAt || Date.now(),
-                  ).toLocaleString()}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>Customer:</span>
-                <span>{transaction?.customerName || printJob?.customerName}</span>
-              </div>
-              {transaction && (
+              <div className="break-inside-avoid space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
                 <div className="flex justify-between">
-                  <span>Cashier:</span>
-                  <span>{transaction.cashierName}</span>
+                  <span>Ref #:</span>
+                  <span className="font-bold">{docReference}</span>
                 </div>
-              )}
-              {printJob && (
                 <div className="flex justify-between">
-                  <span>Job Status:</span>
-                  <span className="uppercase">{printJob.productionStatus.replace(/_/g, ' ')}</span>
+                  <span>Date:</span>
+                  <span>
+                    {new Date(
+                      transaction?.createdAt || printJob?.createdAt || Date.now(),
+                    ).toLocaleString()}
+                  </span>
                 </div>
-              )}
-            </div>
+                <div className="flex justify-between">
+                  <span>Customer:</span>
+                  <span>
+                    {transaction?.customerReference?.name ||
+                      transaction?.customerName ||
+                      printJob?.customerName}
+                  </span>
+                </div>
+                {transaction?.customerReference?.customerId && (
+                  <div className="flex justify-between text-[10px] text-slate-600">
+                    <span>Customer Ref:</span>
+                    <span>{transaction.customerReference.referenceCode}</span>
+                  </div>
+                )}
+                {transaction && (transaction.loyaltyPointsEarned ?? 0) > 0 && (
+                  <div className="flex justify-between text-[10px] font-semibold">
+                    <span>Loyalty Earned:</span>
+                    <span>+{transaction.loyaltyPointsEarned} pts</span>
+                  </div>
+                )}
+                {transaction && (transaction.loyaltyPointsRedeemed ?? 0) > 0 && (
+                  <div className="flex justify-between text-[10px] font-semibold">
+                    <span>Loyalty Redeemed:</span>
+                    <span>-{transaction.loyaltyPointsRedeemed} pts</span>
+                  </div>
+                )}
+                {transaction && (
+                  <div className="flex justify-between">
+                    <span>Cashier:</span>
+                    <span>{transaction.cashierName}</span>
+                  </div>
+                )}
+                {transaction?.taxRegionName && (
+                  <div className="flex justify-between text-[10px] text-slate-600">
+                    <span>Tax Region:</span>
+                    <span>{transaction.taxRegionName}</span>
+                  </div>
+                )}
+                {printJob && (
+                  <div className="flex justify-between">
+                    <span>Job Status:</span>
+                    <span className="uppercase">{printJob.productionStatus.replace(/_/g, ' ')}</span>
+                  </div>
+                )}
+              </div>
 
-            {transaction ? (
-              <>
-                <div className="border-b border-dashed border-slate-300 pb-2.5 mb-2.5 space-y-2">
-                  {transaction.items.map((item) => (
-                    <div key={item.id}>
-                      <div className="flex justify-between font-semibold">
-                        <span>{item.serviceName}</span>
-                        <span>{formatCurrency(item.lineTotal, taxCurr)}</span>
-                      </div>
-                      <div className="text-[10px] text-slate-600 flex justify-between">
-                        <span>
-                          {item.effectiveQuantity} {item.unitLabel} ×{' '}
-                          {formatCurrency(item.unitPrice, taxCurr)}
-                        </span>
-                        {item.lineDiscount > 0 && (
-                          <span>-{formatCurrency(item.lineDiscount, taxCurr)}</span>
-                        )}
-                      </div>
-                      {item.displaySummary && (
-                        <div className="text-[10px] text-slate-500">{item.displaySummary}</div>
-                      )}
-                      {copyMode === 'internal' && item.config.notes && (
-                        <div className="text-[10px] font-semibold text-slate-800">
-                          Note: {item.config.notes}
+              {transaction ? (
+                <>
+                  <div className="border-b border-dashed border-slate-300 pb-2.5 mb-2.5 space-y-2">
+                    {transaction.items.map((item) => (
+                      <div key={item.id} className="break-inside-avoid">
+                        <div className="flex justify-between font-semibold">
+                          <span>{item.serviceName}</span>
+                          <span>{formatCurrency(item.lineTotal, taxCurr)}</span>
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
-                  <div className="flex justify-between">
-                    <span>Subtotal</span>
-                    <span>{formatCurrency(transaction.subtotal, taxCurr)}</span>
-                  </div>
-                  {transaction.itemDiscountsTotal + transaction.orderDiscountAmount > 0 && (
-                    <div className="flex justify-between">
-                      <span>Discounts</span>
-                      <span>
-                        -
-                        {formatCurrency(
-                          transaction.itemDiscountsTotal + transaction.orderDiscountAmount,
-                          taxCurr,
+                        <div className="text-[10px] text-slate-600 flex justify-between">
+                          <span>
+                            {item.effectiveQuantity} {item.unitLabel} ×{' '}
+                            {formatCurrency(item.unitPrice, taxCurr)}
+                          </span>
+                          {item.lineDiscount > 0 && (
+                            <span>-{formatCurrency(item.lineDiscount, taxCurr)}</span>
+                          )}
+                        </div>
+                        {item.displaySummary && (
+                          <div className="text-[10px] text-slate-500">{item.displaySummary}</div>
                         )}
-                      </span>
-                    </div>
-                  )}
-                  {transaction.taxAmount > 0 && (
-                    <div className="flex justify-between">
-                      <span>
-                        {settings.taxAndCurrency.taxName} ({settings.taxAndCurrency.taxRatePercent}%)
-                      </span>
-                      <span>{formatCurrency(transaction.taxAmount, taxCurr)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between font-bold text-sm pt-1">
-                    <span>TOTAL</span>
-                    <span>{formatCurrency(transaction.totalAmount, taxCurr)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Amount Paid</span>
-                    <span>{formatCurrency(transaction.amountPaid, taxCurr)}</span>
-                  </div>
-                  {transaction.changeAmount > 0 && (
-                    <div className="flex justify-between">
-                      <span>Change</span>
-                      <span>{formatCurrency(transaction.changeAmount, taxCurr)}</span>
-                    </div>
-                  )}
-                  {transaction.balanceDue > 0 && (
-                    <div className="flex justify-between font-bold">
-                      <span>Remaining Balance</span>
-                      <span>{formatCurrency(transaction.balanceDue, taxCurr)}</span>
-                    </div>
-                  )}
-                </div>
-
-                {transaction.payments.length > 0 && (
-                  <div className="space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
-                    <div className="font-semibold">Payments</div>
-                    {transaction.payments.map((p) => (
-                      <div key={p.id} className="flex justify-between text-[10px]">
-                        <span>
-                          {p.methodName}
-                          {p.referenceNumber ? ` (${p.referenceNumber})` : ''} ·{' '}
-                          {p.verificationStatus === 'verified' ? 'Verified' : 'Pending Verification'}
-                        </span>
-                        <span>{formatCurrency(p.amount, taxCurr)}</span>
+                        {copyMode === 'internal' && item.config.notes && (
+                          <div className="text-[10px] font-semibold text-slate-800">
+                            Note: {item.config.notes}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
-                )}
-              </>
-            ) : (
-              printJob && (
-                <div className="space-y-2 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
-                  <div className="font-semibold">{printJob.title}</div>
-                  <div className="text-[10px] text-slate-600">{printJob.specifications}</div>
-                  {printJob.instructions && (
-                    <div className="text-[10px] text-slate-700">
-                      Instructions: {printJob.instructions}
+
+                  <div className="break-inside-avoid space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
+                    <div className="flex justify-between">
+                      <span>Subtotal</span>
+                      <span>{formatCurrency(transaction.subtotal, taxCurr)}</span>
+                    </div>
+                    {transaction.itemDiscountsTotal + transaction.orderDiscountAmount > 0 && (
+                      <div className="flex justify-between">
+                        <span>Discounts</span>
+                        <span>
+                          -
+                          {formatCurrency(
+                            transaction.itemDiscountsTotal + transaction.orderDiscountAmount,
+                            taxCurr,
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    {transaction.taxBreakdown && transaction.taxBreakdown.length > 0 ? (
+                      transaction.taxBreakdown.map((line) => (
+                        <div key={line.id} className="flex justify-between">
+                          <span>
+                            {line.label} ({line.ratePercent}%{line.taxInclusive ? ' incl.' : ''})
+                          </span>
+                          <span>{formatCurrency(line.taxAmount, taxCurr)}</span>
+                        </div>
+                      ))
+                    ) : transaction.taxAmount > 0 ? (
+                      <div className="flex justify-between">
+                        <span>
+                          {settings.taxAndCurrency.taxName} (
+                          {transaction.taxRatePercent && transaction.taxRatePercent > 0
+                            ? transaction.taxRatePercent
+                            : settings.taxAndCurrency.taxRatePercent}
+                          %)
+                        </span>
+                        <span>{formatCurrency(transaction.taxAmount, taxCurr)}</span>
+                      </div>
+                    ) : null}
+                    {(transaction.loyaltyDiscountAmount ?? 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span>
+                          Loyalty Discount ({transaction.loyaltyPointsRedeemed ?? 0} pts)
+                        </span>
+                        <span>
+                          -{formatCurrency(transaction.loyaltyDiscountAmount ?? 0, taxCurr)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between font-bold text-sm pt-1">
+                      <span>TOTAL</span>
+                      <span>{formatCurrency(transaction.totalAmount, taxCurr)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Amount Paid</span>
+                      <span>{formatCurrency(transaction.amountPaid, taxCurr)}</span>
+                    </div>
+                    {transaction.changeAmount > 0 && (
+                      <div className="flex justify-between">
+                        <span>Change</span>
+                        <span>{formatCurrency(transaction.changeAmount, taxCurr)}</span>
+                      </div>
+                    )}
+                    {transaction.balanceDue > 0 && (
+                      <div className="flex justify-between font-bold">
+                        <span>Remaining Balance</span>
+                        <span>{formatCurrency(transaction.balanceDue, taxCurr)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {transaction.payments.length > 0 && (
+                    <div className="break-inside-avoid space-y-1 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
+                      <div className="font-semibold">Payments</div>
+                      {transaction.payments.map((p) => (
+                        <div key={p.id} className="flex justify-between text-[10px]">
+                          <span>
+                            {p.methodName}
+                            {p.referenceNumber ? ` (${p.referenceNumber})` : ''} ·{' '}
+                            {p.verificationStatus === 'verified' ? 'Verified' : 'Pending Verification'}
+                          </span>
+                          <span>{formatCurrency(p.amount, taxCurr)}</span>
+                        </div>
+                      ))}
                     </div>
                   )}
-                  <div className="flex justify-between font-bold pt-1">
-                    <span>Total Amount</span>
-                    <span>{formatCurrency(printJob.totalAmount, taxCurr)}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>Deposit Paid</span>
-                    <span>{formatCurrency(printJob.depositAmount, taxCurr)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold">
-                    <span>Balance Due</span>
-                    <span>{formatCurrency(printJob.remainingBalance, taxCurr)}</span>
-                  </div>
-                </div>
-              )
-            )}
-
-            <div className="text-center space-y-2 pt-1">
-              {settings.branding.showQrOnReceipt && (
-                <div className="flex flex-col items-center">
-                  <svg width="64" height="64" viewBox="0 0 15 15" shapeRendering="crispEdges">
-                    <rect width="15" height="15" fill="#ffffff" />
-                    {qrMatrix.map((row, rIdx) =>
-                      row.map((on, cIdx) =>
-                        on ? (
-                          <rect
-                            key={`${rIdx}-${cIdx}`}
-                            x={cIdx}
-                            y={rIdx}
-                            width="1"
-                            height="1"
-                            fill="#0F172A"
-                          />
-                        ) : null,
-                      ),
+                </>
+              ) : (
+                printJob && (
+                  <div className="break-inside-avoid space-y-2 border-b border-dashed border-slate-300 pb-2.5 mb-2.5">
+                    <div className="font-semibold">{printJob.title}</div>
+                    <div className="text-[10px] text-slate-600">{printJob.specifications}</div>
+                    {printJob.instructions && (
+                      <div className="text-[10px] text-slate-700">
+                        Instructions: {printJob.instructions}
+                      </div>
                     )}
-                  </svg>
-                  <span className="text-[9px] text-slate-500 mt-0.5">{docReference}</span>
-                </div>
+                    <div className="flex justify-between font-bold pt-1">
+                      <span>Total Amount</span>
+                      <span>{formatCurrency(printJob.totalAmount, taxCurr)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Deposit Paid</span>
+                      <span>{formatCurrency(printJob.depositAmount, taxCurr)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold">
+                      <span>Balance Due</span>
+                      <span>{formatCurrency(printJob.remainingBalance, taxCurr)}</span>
+                    </div>
+                  </div>
+                )
               )}
-              <div className="font-semibold">{settings.branding.receiptHeader}</div>
-              <div className="text-[10px] text-slate-600">{settings.branding.receiptFooter}</div>
+
+              <div className="break-inside-avoid text-center space-y-2 pt-1">
+                {settings.branding.showQrOnReceipt && (
+                  <div className="flex flex-col items-center">
+                    <svg width="64" height="64" viewBox="0 0 15 15" shapeRendering="crispEdges">
+                      <rect width="15" height="15" fill="#ffffff" />
+                      {qrMatrix.map((row, rIdx) =>
+                        row.map((on, cIdx) =>
+                          on ? (
+                            <rect
+                              key={`${rIdx}-${cIdx}`}
+                              x={cIdx}
+                              y={rIdx}
+                              width="1"
+                              height="1"
+                              fill="#0F172A"
+                            />
+                          ) : null,
+                        ),
+                      )}
+                    </svg>
+                    <span className="text-[9px] text-slate-500 mt-0.5">{docReference}</span>
+                  </div>
+                )}
+                <div className="font-semibold">{settings.branding.receiptHeader}</div>
+                <div className="text-[10px] text-slate-600">{settings.branding.receiptFooter}</div>
+              </div>
             </div>
           </div>
         </div>

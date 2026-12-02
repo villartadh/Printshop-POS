@@ -60,6 +60,14 @@ export function createDefaultApiFetchMock() {
         serverTime: new Date().toISOString(),
       });
     }
+    if (pathname.endsWith('/api/transactions')) {
+      return createJsonResponse({
+        transactions: [],
+        windowDays: 30,
+        totalCount: 0,
+        serverTime: new Date().toISOString(),
+      });
+    }
     if (pathname.endsWith('/api/inventory')) {
       return createJsonResponse({
         items: [],

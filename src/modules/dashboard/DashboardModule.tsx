@@ -10,12 +10,16 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { computeDashboardMetrics } from '../../shared/financeModel.ts';
+import {
+  computeDailyRevenueSeries,
+  computeDashboardMetrics,
+} from '../../shared/financeModel.ts';
 import { computePredictiveReorderForecasts } from '../../shared/predictiveReorderEngine.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import type { Transaction } from '../../shared/types.ts';
 import { Button, Card, StatusIndicator } from '../../components/ui/Primitives.tsx';
-import { BreakdownBarList, SalesTrendChart } from '../../components/ui/Charts.tsx';
+import { BreakdownBarList } from '../../components/ui/Charts.tsx';
+import { RevenueTrendDashboard } from '../../components/finance/RevenueTrendDashboard.tsx';
 import { InventorySupplierChart } from '../../components/dashboard/InventorySupplierChart.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
@@ -33,9 +37,7 @@ export const DashboardModule: React.FC = () => {
     customers,
     setActiveModule,
     saveSettings,
-    voidTransaction,
-    refundTransaction,
-    session,
+    hasPermission,
     belowMinimumItems,
     hasSimultaneousThresholdBreach,
     openReorderRequestModal,
@@ -70,6 +72,16 @@ export const DashboardModule: React.FC = () => {
         range,
       }),
     [validSales, expenses, customers, printJobs, inventory, range],
+  );
+
+  const dailyTrendSummary = useMemo(
+    () =>
+      computeDailyRevenueSeries({
+        transactions,
+        expenses,
+        days: range === 'week' ? 7 : 30,
+      }),
+    [transactions, expenses, range],
   );
 
   const predictiveForecasts = useMemo(
@@ -114,7 +126,7 @@ export const DashboardModule: React.FC = () => {
 
   const isVisible = (id: string) => widgets.find((w) => w.id === id)?.visible !== false;
 
-  const canManage = session?.user.role === 'admin' || session?.user.role === 'manager';
+  const canModifyInventory = hasPermission ? hasPermission('modify_inventory') : false;
 
   return (
     <div className="space-y-5">
@@ -147,28 +159,30 @@ export const DashboardModule: React.FC = () => {
             ))}
           </div>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              openReorderRequestModal(
-                belowMinimumItems.length > 0 ? 'below_minimum' : 'all_low_stock',
-              )
-            }
-            className={
-              hasSimultaneousThresholdBreach
-                ? 'border-[var(--pos-error)]/40 text-[var(--pos-error)] hover:bg-[var(--pos-error)]/10'
-                : ''
-            }
-          >
-            <ClipboardList className="w-3.5 h-3.5" />
-            Generate Reorder List
-            {(belowMinimumItems.length > 0 || metrics.lowStockItems.length > 0) && (
-              <span className="font-mono-num">
-                ({belowMinimumItems.length > 0 ? belowMinimumItems.length : metrics.lowStockItems.length})
-              </span>
-            )}
-          </Button>
+          {canModifyInventory && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                openReorderRequestModal(
+                  belowMinimumItems.length > 0 ? 'below_minimum' : 'all_low_stock',
+                )
+              }
+              className={
+                hasSimultaneousThresholdBreach
+                  ? 'border-[var(--pos-error)]/40 text-[var(--pos-error)] hover:bg-[var(--pos-error)]/10'
+                  : ''
+              }
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Generate Reorder List
+              {(belowMinimumItems.length > 0 || metrics.lowStockItems.length > 0) && (
+                <span className="font-mono-num">
+                  ({belowMinimumItems.length > 0 ? belowMinimumItems.length : metrics.lowStockItems.length})
+                </span>
+              )}
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={() => setCustomizeOpen(true)}>
             <SlidersHorizontal className="w-3.5 h-3.5" />
             Customize
@@ -270,13 +284,17 @@ export const DashboardModule: React.FC = () => {
         if (widget.id === 'sales_trend') {
           return (
             <Card key={widget.id}>
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-[var(--pos-text)]">
-                  7-Day Sales Trend
-                </h2>
-                <span className="text-xs text-[var(--pos-text-muted)]">Actual posted sales</span>
-              </div>
-              <SalesTrendChart points={metrics.trendPoints} taxCurrency={taxCurr} />
+              <RevenueTrendDashboard
+                summary={dailyTrendSummary}
+                taxCurrency={taxCurr}
+                compactHeader
+                title={
+                  range === 'week'
+                    ? '7-Day Revenue & Cash Flow Trends'
+                    : '30-Day Revenue & Cash Flow Trends'
+                }
+                onOpenPos={() => setActiveModule('pos')}
+              />
             </Card>
           );
         }
@@ -374,7 +392,7 @@ export const DashboardModule: React.FC = () => {
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  {displayedAlerts.length > 0 && (
+                  {canModifyInventory && displayedAlerts.length > 0 && (
                     <Button
                       variant="outline"
                       size="sm"
@@ -390,9 +408,11 @@ export const DashboardModule: React.FC = () => {
                       Reorder Request List
                     </Button>
                   )}
-                  <Button variant="ghost" size="sm" onClick={() => setActiveModule('inventory')}>
-                    Manage Stock
-                  </Button>
+                  {canModifyInventory && (
+                    <Button variant="ghost" size="sm" onClick={() => setActiveModule('inventory')}>
+                      Manage Stock
+                    </Button>
+                  )}
                 </div>
               </div>
               {displayedAlerts.length === 0 ? (
@@ -604,19 +624,6 @@ export const DashboardModule: React.FC = () => {
         onClose={() => setSelectedTxn(null)}
         transaction={selectedTxn}
       />
-
-      {selectedTxn && canManage && selectedTxn.paymentStatus === 'paid' && (
-        <div className="hidden">
-          <button
-            type="button"
-            onClick={() => void voidTransaction(selectedTxn.id, 'Voided from dashboard')}
-          />
-          <button
-            type="button"
-            onClick={() => void refundTransaction(selectedTxn.id, 'Refunded from dashboard')}
-          />
-        </div>
-      )}
     </div>
   );
 };

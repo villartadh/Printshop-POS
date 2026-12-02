@@ -2,6 +2,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --pos-primary: #0D9488;
   --pos-primary-hover: #0F766E;
   --pos-nav-bg: #0B3445;
@@ -21,11 +22,13 @@
 }
 
 .dark {
+  color-scheme: dark;
   --pos-bg: #09111A;
   --pos-surface: #111C28;
   --pos-text: #F1F5F9;
   --pos-text-muted: #94A3B8;
   --pos-border: #1E2D3D;
+  --pos-info: #60A5FA;
 }
 
 html {
@@ -129,5 +132,12 @@ body {
   .break-inside-avoid {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+  }
+  .print-hidden {
+    display: none !important;
+  }
+  .receipt-preview-stage {
+    transform: none !important;
+    width: auto !important;
   }
 }

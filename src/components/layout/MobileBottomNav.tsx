@@ -2,8 +2,9 @@ import React from 'react';
 import { Lock, MoreHorizontal } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext.tsx';
 import { useApp } from '../../context/AppContext.tsx';
-import type { InterfaceDensity, ModuleId, ThemeMode } from '../../shared/types.ts';
+import type { InterfaceDensity, ModuleId } from '../../shared/types.ts';
 import { BottomSheet } from '../ui/Overlays.tsx';
+import { ThemeSwitcher } from '../ui/ThemeSwitcher.tsx';
 import { MOBILE_CORE_TABS, MODULE_META } from './navigationMeta.ts';
 
 interface MobileBottomNavProps {
@@ -23,7 +24,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onSelectModule,
   onLockTerminal,
 }) => {
-  const { settings, setThemeMode, setDensity } = useAppState();
+  const { settings, setDensity } = useAppState();
   const { session } = useApp();
 
   const isCoreTabActive = MOBILE_CORE_TABS.some((t) => t.id === activeModule);
@@ -128,28 +129,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <div className="text-xs font-medium text-[var(--pos-text-muted)] mb-1.5">
                 Theme Mode
               </div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[var(--pos-bg)] border border-[var(--pos-border)]">
-                {(
-                  [
-                    { id: 'light', label: 'Light' },
-                    { id: 'dark', label: 'Dark' },
-                    { id: 'system', label: 'System' },
-                  ] as Array<{ id: ThemeMode; label: string }>
-                ).map((mode) => (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => setThemeMode(mode.id)}
-                    className={`min-h-[38px] text-xs font-medium rounded-md cursor-pointer transition-colors ${
-                      settings.themeMode === mode.id
-                        ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
-                        : 'text-[var(--pos-text-muted)]'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                ))}
-              </div>
+              <ThemeSwitcher variant="segmented" fullWidth showLabels size="md" />
             </div>
 
             <div>

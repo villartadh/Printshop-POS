@@ -3,11 +3,13 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 import { DEFAULT_MODULE_ORDER, DEFAULT_SETTINGS } from '../shared/defaults.ts';
+import { mergeRolePermissions } from '../shared/permissions.ts';
 import type {
   AppSettings,
   BrandingConfig,
@@ -134,12 +136,40 @@ export function mergeSettingsWithDefaults(
       Array.isArray(raw.paymentMethods) && raw.paymentMethods.length > 0
         ? raw.paymentMethods
         : DEFAULT_SETTINGS.paymentMethods,
-    taxAndCurrency: {
-      ...DEFAULT_SETTINGS.taxAndCurrency,
-      ...(raw.taxAndCurrency && typeof raw.taxAndCurrency === 'object'
-        ? raw.taxAndCurrency
-        : {}),
-    },
+    taxAndCurrency: (() => {
+      const incoming: Partial<AppSettings['taxAndCurrency']> =
+        raw.taxAndCurrency && typeof raw.taxAndCurrency === 'object' ? raw.taxAndCurrency : {};
+      const regionalTaxRates = Array.isArray(incoming.regionalTaxRates)
+        ? incoming.regionalTaxRates
+            .filter((r) => r && typeof r === 'object' && typeof r.id === 'string' && typeof r.name === 'string')
+            .map((r) => ({
+              id: r.id,
+              name: r.name.trim(),
+              code: String(r.code || '').trim(),
+              taxName: String(r.taxName || incoming.taxName || DEFAULT_SETTINGS.taxAndCurrency.taxName).trim() || 'Tax',
+              ratePercent: Number.isFinite(Number(r.ratePercent))
+                ? Math.min(100, Math.max(0, Number(r.ratePercent)))
+                : 0,
+              taxInclusive: Boolean(r.taxInclusive),
+              isDefault: Boolean(r.isDefault),
+            }))
+        : [];
+      const categoryTaxRates =
+        incoming.categoryTaxRates &&
+        typeof incoming.categoryTaxRates === 'object' &&
+        !Array.isArray(incoming.categoryTaxRates)
+          ? { ...incoming.categoryTaxRates }
+          : {};
+      return {
+        ...DEFAULT_SETTINGS.taxAndCurrency,
+        ...incoming,
+        activeRegionId:
+          typeof incoming.activeRegionId === 'string' ? incoming.activeRegionId : '',
+        regionalTaxRates,
+        categoryTaxRates,
+      };
+    })(),
+    rolePermissions: mergeRolePermissions(raw.rolePermissions),
     demoModeActive:
       typeof raw.demoModeActive === 'boolean' ? raw.demoModeActive : DEFAULT_SETTINGS.demoModeActive,
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : '',
@@ -176,7 +206,9 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
 
   const shouldBeDark = themeMode === 'dark' || (themeMode === 'system' && systemPrefersDark);
   root.classList.toggle('dark', shouldBeDark);
+  root.setAttribute('data-theme', shouldBeDark ? 'dark' : 'light');
   root.setAttribute('data-density', density);
+  root.style.colorScheme = shouldBeDark ? 'dark' : 'light';
 
   root.style.setProperty('--pos-primary', tokens.primary);
   root.style.setProperty('--pos-primary-hover', tokens.primaryHover);
@@ -184,7 +216,6 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
   root.style.setProperty('--pos-success', tokens.success);
   root.style.setProperty('--pos-warning', tokens.warning);
   root.style.setProperty('--pos-error', tokens.error);
-  root.style.setProperty('--pos-info', tokens.info);
   root.style.setProperty('--pos-radius', `${tokens.borderRadiusPx}px`);
   root.style.setProperty('--pos-scale', String(tokens.fontSizeScale || 1));
   root.style.setProperty(
@@ -198,17 +229,20 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
     root.style.setProperty('--pos-text', tokens.primaryText);
     root.style.setProperty('--pos-text-muted', tokens.secondaryText);
     root.style.setProperty('--pos-border', tokens.border);
+    root.style.setProperty('--pos-info', tokens.info);
   } else {
+    // Clear light-mode inline overrides so `.dark` CSS rules in index.css take effect cleanly.
     root.style.removeProperty('--pos-bg');
     root.style.removeProperty('--pos-surface');
     root.style.removeProperty('--pos-text');
     root.style.removeProperty('--pos-text-muted');
     root.style.removeProperty('--pos-border');
+    root.style.removeProperty('--pos-info');
   }
 
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    metaThemeColor.setAttribute('content', tokens.primary);
+    metaThemeColor.setAttribute('content', shouldBeDark ? '#111C28' : tokens.primary);
   }
 
   document.title = `${branding.appName || 'Printshop POS'} — ${branding.businessName || branding.tagline}`;
@@ -281,8 +315,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => mql.removeEventListener('change', onChange);
   }, []);
 
-  // Apply theme, density, branding, and CSS custom properties to document
-  useEffect(() => {
+  // Apply theme, density, branding, and CSS custom properties synchronously before paint
+  useLayoutEffect(() => {
     applySettingsToDocument(settings, systemPrefersDark);
   }, [settings, systemPrefersDark]);
 

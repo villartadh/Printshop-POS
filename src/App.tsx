@@ -8,8 +8,42 @@ import { LoadingState } from './components/ui/Overlays.tsx';
 import { ErrorBoundary } from './components/ui/ErrorBoundary.tsx';
 import { appendDiagnosticLog } from './services/offlineDb.ts';
 
+import { ApiDocsPage } from './modules/docs/ApiDocsPage.tsx';
+
+function isApiDocsUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const params = new URLSearchParams(window.location.search);
+  return path === '/api-docs' || params.get('view') === 'api-docs';
+}
+
 const RootRouter: React.FC = () => {
   const { authChecked, session } = useApp();
+  const [standaloneDocs, setStandaloneDocs] = React.useState<boolean>(() => isApiDocsUrl());
+
+  React.useEffect(() => {
+    const onPopState = () => setStandaloneDocs(isApiDocsUrl());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openStandaloneDocs = () => {
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', '/api-docs');
+    }
+    setStandaloneDocs(true);
+  };
+
+  const closeStandaloneDocs = () => {
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      window.history.pushState({}, '', '/');
+    }
+    setStandaloneDocs(false);
+  };
+
+  if (standaloneDocs) {
+    return <ApiDocsPage standalone onBackToApp={closeStandaloneDocs} />;
+  }
 
   if (!authChecked) {
     return (
@@ -22,7 +56,7 @@ const RootRouter: React.FC = () => {
   }
 
   if (!session) {
-    return <AuthScreen />;
+    return <AuthScreen onOpenApiDocs={openStandaloneDocs} />;
   }
 
   return (

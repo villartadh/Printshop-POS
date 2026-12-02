@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { Pencil, RotateCcw, ScanBarcode, Sparkles } from 'lucide-react';
 import { DEFAULT_SUPPLY_CATEGORIES } from '../../shared/defaults.ts';
 import {
   extractSupplierInfo,
+  findDuplicateBarcodeItem,
   findDuplicateSkuItem,
   generateUniqueInventorySku,
   getInventoryStockStatus,
@@ -10,6 +11,7 @@ import {
   resolveSupplyCategory,
   validateInventoryItemInput,
 } from '../../shared/inventoryModel.ts';
+import { parseScannedCodePayload } from '../../shared/barcodeScannerMatch.ts';
 import type {
   InventoryItem,
   InventoryItemType,
@@ -18,6 +20,7 @@ import type {
 } from '../../types/inventory.ts';
 import { Button, Input, Select, StatusIndicator } from '../ui/Primitives.tsx';
 import { Modal } from '../ui/Overlays.tsx';
+import { Html5BarcodeScanner, playBarcodeBeep } from './Html5BarcodeScanner.tsx';
 
 export interface InventoryItemFormValues {
   name: string;
@@ -44,6 +47,7 @@ export interface InventoryItemDialogProps {
   open: boolean;
   onClose: () => void;
   item?: InventoryItem | null;
+  initialBarcode?: string;
   existingItems?: InventoryItem[];
   supplyCategories?: SupplyCategory[];
   currencySymbol?: string;
@@ -57,6 +61,7 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
   open,
   onClose,
   item = null,
+  initialBarcode = '',
   existingItems = [],
   supplyCategories = DEFAULT_SUPPLY_CATEGORIES,
   currencySymbol = '₱',
@@ -70,6 +75,8 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
   const [sku, setSku] = useState('');
   const [skuOverride, setSkuOverride] = useState(false);
   const [barcode, setBarcode] = useState('');
+  const [barcodeScannerOpen, setBarcodeScannerOpen] = useState(false);
+  const [barcodeScanFeedback, setBarcodeScanFeedback] = useState<string | null>(null);
   const [selectedCategoryId, setSelectedCategoryId] = useState('sup-cat-paper');
   const [categoryName, setCategoryName] = useState('Paper');
   const [itemType, setItemType] = useState<InventoryItemType>('consumable');
@@ -92,11 +99,16 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setBarcodeScannerOpen(false);
+      return;
+    }
 
     setSubmitError(null);
     setFieldErrors({});
     setSubmitting(false);
+    setBarcodeScannerOpen(false);
+    setBarcodeScanFeedback(null);
 
     if (item) {
       const matched = resolveSupplyCategory(
@@ -129,7 +141,7 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
       setName('');
       setSku('');
       setSkuOverride(false);
-      setBarcode('');
+      setBarcode(initialBarcode || '');
       setSelectedCategoryId(firstCat?.id || 'sup-cat-paper');
       setCategoryName(firstCat?.name || 'Paper');
       setItemType('consumable');
@@ -145,7 +157,7 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
       setSupplierSku('');
       setLeadTimeDays('0');
     }
-  }, [open, item, supplyCategories]);
+  }, [open, item, initialBarcode, supplyCategories]);
 
   const handleSelectSupplyCategory = (val: string) => {
     if (val === 'custom') {
@@ -191,6 +203,11 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
   const duplicateSkuItem = useMemo(
     () => findDuplicateSkuItem(effectiveSku, existingItems, item?.id),
     [effectiveSku, existingItems, item?.id],
+  );
+
+  const duplicateBarcodeItem = useMemo(
+    () => findDuplicateBarcodeItem(barcode, existingItems, item?.id),
+    [barcode, existingItems, item?.id],
   );
 
   const knownSuppliers = useMemo(() => {
@@ -275,6 +292,9 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
       nextErrors.sku = 'Product SKU is required (or switch back to Auto).';
     } else if (duplicateSkuItem) {
       nextErrors.sku = `SKU "${finalSku}" is already assigned to "${duplicateSkuItem.name}".`;
+    }
+    if (duplicateBarcodeItem) {
+      nextErrors.barcode = `Barcode "${barcode.trim()}" is already assigned to "${duplicateBarcodeItem.name}".`;
     }
     if (!unit.trim()) nextErrors.unit = 'Unit is required.';
     if (selectedCategoryId === 'custom' && !categoryName.trim()) {
@@ -437,7 +457,7 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
             <Input
               id={`${formId}-name`}
               label="Item Name"
@@ -447,14 +467,87 @@ export const InventoryItemDialog: React.FC<InventoryItemDialogProps> = ({
               error={fieldErrors.name}
               required
             />
-            <Input
-              id={`${formId}-barcode`}
-              label="Barcode (Optional)"
-              placeholder="EAN / UPC"
-              value={barcode}
-              onChange={(e) => setBarcode(e.target.value)}
-            />
+            <div className="flex items-end gap-2">
+              <div className="flex-1 min-w-0">
+                <Input
+                  id={`${formId}-barcode`}
+                  label="Barcode (Optional)"
+                  placeholder="EAN-13 / UPC-A / Code 128"
+                  className="font-mono-num"
+                  value={barcode}
+                  onChange={(e) => {
+                    setBarcode(e.target.value);
+                    setBarcodeScanFeedback(null);
+                    setFieldErrors((prev) => {
+                      if (!prev.barcode) return prev;
+                      const next = { ...prev };
+                      delete next.barcode;
+                      return next;
+                    });
+                  }}
+                  error={
+                    fieldErrors.barcode ||
+                    (duplicateBarcodeItem
+                      ? `Barcode "${barcode.trim()}" is already assigned to "${duplicateBarcodeItem.name}".`
+                      : undefined)
+                  }
+                />
+              </div>
+              <Button
+                type="button"
+                variant={barcodeScannerOpen ? 'primary' : 'outline'}
+                size="md"
+                className="shrink-0 whitespace-nowrap"
+                onClick={() => {
+                  setBarcodeScanFeedback(null);
+                  setBarcodeScannerOpen((prev) => !prev);
+                }}
+              >
+                <ScanBarcode className="w-4 h-4" />
+                {barcodeScannerOpen ? 'Hide Scanner' : 'Scan Barcode'}
+              </Button>
+            </div>
           </div>
+
+          {barcodeScanFeedback && (
+            <div
+              style={{ borderRadius: 'var(--pos-radius)' }}
+              className="px-3 py-2 text-xs text-[var(--pos-success)] bg-[var(--pos-success)]/10 border border-[var(--pos-success)]/25 font-mono-num"
+            >
+              {barcodeScanFeedback}
+            </div>
+          )}
+
+          {barcodeScannerOpen && (
+            <div
+              style={{ borderRadius: 'var(--pos-radius)' }}
+              className="p-3.5 border border-[var(--pos-border)] bg-[var(--pos-bg)]/60"
+            >
+              <Html5BarcodeScanner
+                active={barcodeScannerOpen}
+                compact
+                title="Scan Product Barcode"
+                onScan={(decodedText) => {
+                  const parsed = parseScannedCodePayload(decodedText);
+                  const captured = parsed.normalizedCode || decodedText.trim();
+                  if (!captured) return;
+                  setBarcode(captured);
+                  setSubmitError(null);
+                  setFieldErrors((prev) => {
+                    if (!prev.barcode) return prev;
+                    const next = { ...prev };
+                    delete next.barcode;
+                    return next;
+                  });
+                  setBarcodeScanFeedback(`Captured barcode: ${captured}`);
+                  setBarcodeScannerOpen(false);
+                  playBarcodeBeep(true);
+                }}
+                onError={(msg) => setSubmitError(msg)}
+                onClose={() => setBarcodeScannerOpen(false)}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Select

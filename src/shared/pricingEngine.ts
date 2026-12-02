@@ -1,8 +1,14 @@
 import type {
   CartItem,
+  Customer,
   PrintService,
+  ServiceCategory,
   ServiceConfigSelection,
   TaxAndCurrencyConfig,
+  TaxBreakdownLine,
+  TaxRegionRule,
+  Transaction,
+  TransactionCustomerReference,
 } from './types.ts';
 
 export interface PricingCalculationResult {
@@ -442,12 +448,51 @@ export function calculateCartItemTotals(
   return { lineDiscount, lineTotal };
 }
 
+export interface CalculateOrderTotalsOptions {
+  regionId?: string | null;
+  services?: PrintService[];
+  categories?: ServiceCategory[];
+}
+
+export interface OrderTotalsResult {
+  subtotal: number;
+  itemDiscountsTotal: number;
+  orderDiscountAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+  taxRegionId: string | null;
+  taxRegionName: string;
+  effectiveTaxRatePercent: number;
+  taxBreakdown: TaxBreakdownLine[];
+}
+
+export function resolveActiveTaxRegion(
+  taxCurrency: TaxAndCurrencyConfig,
+  requestedRegionId?: string | null,
+): TaxRegionRule | null {
+  const regions = Array.isArray(taxCurrency?.regionalTaxRates) ? taxCurrency.regionalTaxRates : [];
+  if (regions.length === 0) return null;
+
+  if (requestedRegionId !== undefined) {
+    if (!requestedRegionId) return null;
+    return regions.find((r) => r.id === requestedRegionId) ?? null;
+  }
+
+  if (taxCurrency?.activeRegionId) {
+    const active = regions.find((r) => r.id === taxCurrency.activeRegionId);
+    if (active) return active;
+  }
+
+  return regions.find((r) => r.isDefault) ?? null;
+}
+
 export function calculateOrderTotals(
   items: CartItem[],
   orderDiscountType: 'none' | 'percent' | 'fixed',
   orderDiscountValue: number,
   taxCurrency: TaxAndCurrencyConfig,
-) {
+  options?: CalculateOrderTotalsOptions,
+): OrderTotalsResult {
   const safeItems = Array.isArray(items) ? items : [];
   const subtotal = roundAmount(
     safeItems.reduce((sum, item) => sum + safeNonNegative(item?.lineSubtotal, 0), 0),
@@ -469,22 +514,179 @@ export function calculateOrderTotals(
   orderDiscountAmount = roundAmount(orderDiscountAmount, taxCurrency);
 
   const taxableBase = Math.max(0, afterItemDiscounts - orderDiscountAmount);
-  let taxAmount = 0;
-  let totalAmount = taxableBase;
+  const activeRegion = resolveActiveTaxRegion(taxCurrency, options?.regionId);
+  const baseTaxName =
+    (activeRegion?.taxName || taxCurrency?.taxName || 'Tax').trim() || 'Tax';
+  const baseTaxRate = Math.min(
+    100,
+    safeNonNegative(activeRegion ? activeRegion.ratePercent : taxCurrency?.taxRatePercent, 0),
+  );
+  const baseTaxInclusive = Boolean(
+    activeRegion ? activeRegion.taxInclusive : taxCurrency?.taxInclusive,
+  );
+  const taxRegionId = activeRegion ? activeRegion.id : null;
+  const taxRegionName = activeRegion ? activeRegion.name : 'Store Default';
 
-  const safeTaxRate = Math.min(100, safeNonNegative(taxCurrency?.taxRatePercent, 0));
-  if (taxCurrency?.taxEnabled && safeTaxRate > 0) {
-    const rate = safeTaxRate / 100;
-    if (taxCurrency.taxInclusive) {
-      taxAmount = roundAmount(taxableBase - taxableBase / (1 + rate), taxCurrency);
-      totalAmount = roundAmount(taxableBase, taxCurrency);
-    } else {
-      taxAmount = roundAmount(taxableBase * rate, taxCurrency);
-      totalAmount = roundAmount(taxableBase + taxAmount, taxCurrency);
-    }
-  } else {
-    totalAmount = roundAmount(taxableBase, taxCurrency);
+  if (!taxCurrency?.taxEnabled) {
+    const totalAmount = roundAmount(taxableBase, taxCurrency);
+    return {
+      subtotal,
+      itemDiscountsTotal,
+      orderDiscountAmount,
+      taxAmount: 0,
+      totalAmount,
+      taxRegionId,
+      taxRegionName,
+      effectiveTaxRatePercent: 0,
+      taxBreakdown: [],
+    };
   }
+
+  const serviceById = new Map<string, PrintService>();
+  if (Array.isArray(options?.services)) {
+    for (const srv of options.services) {
+      serviceById.set(srv.id, srv);
+    }
+  }
+  const categoryById = new Map<string, ServiceCategory>();
+  if (Array.isArray(options?.categories)) {
+    for (const cat of options.categories) {
+      categoryById.set(cat.id, cat);
+    }
+  }
+  const categoryTaxRates = taxCurrency?.categoryTaxRates || {};
+
+  // Check if any item resolves to a category-specific tax override
+  const totalNetItems = safeItems.reduce((sum, item) => {
+    const net = Math.max(
+      0,
+      safeNonNegative(item?.lineSubtotal, 0) - safeNonNegative(item?.lineDiscount, 0),
+    );
+    return sum + net;
+  }, 0);
+
+  if (safeItems.length === 0) {
+    return {
+      subtotal,
+      itemDiscountsTotal,
+      orderDiscountAmount,
+      taxAmount: 0,
+      totalAmount: roundAmount(taxableBase, taxCurrency),
+      taxRegionId,
+      taxRegionName,
+      effectiveTaxRatePercent: baseTaxRate,
+      taxBreakdown: [],
+    };
+  }
+
+  const groupMap = new Map<
+    string,
+    {
+      id: string;
+      label: string;
+      ratePercent: number;
+      taxableAmount: number;
+      taxInclusive: boolean;
+      source: TaxBreakdownLine['source'];
+    }
+  >();
+
+  for (const item of safeItems) {
+    const itemNet = Math.max(
+      0,
+      safeNonNegative(item?.lineSubtotal, 0) - safeNonNegative(item?.lineDiscount, 0),
+    );
+    const discountShare =
+      totalNetItems > 0 && orderDiscountAmount > 0
+        ? (itemNet / totalNetItems) * orderDiscountAmount
+        : 0;
+    const itemTaxable = Math.max(0, itemNet - discountShare);
+
+    const categoryId = item?.categoryId || serviceById.get(item?.serviceId)?.categoryId || '';
+    const catRule = categoryId ? categoryTaxRates[categoryId] : undefined;
+    const catName = categoryId ? categoryById.get(categoryId)?.name || '' : '';
+
+    let ruleId: string;
+    let label: string;
+    let ratePercent: number;
+    let source: TaxBreakdownLine['source'];
+
+    if (catRule) {
+      if (catRule.taxExempt) {
+        ruleId = `exempt:${categoryId}`;
+        label = catName ? `${catName} (Exempt)` : 'Tax Exempt';
+        ratePercent = 0;
+        source = 'exempt';
+      } else {
+        ratePercent = Math.min(100, safeNonNegative(catRule.ratePercent, baseTaxRate));
+        const customName = (catRule.taxName || baseTaxName).trim() || baseTaxName;
+        ruleId = `category:${categoryId}:${ratePercent}:${customName}`;
+        label = catName ? `${catName} · ${customName}` : customName;
+        source = 'category';
+      }
+    } else if (activeRegion) {
+      ratePercent = baseTaxRate;
+      ruleId = `region:${activeRegion.id}`;
+      label = `${activeRegion.name} · ${baseTaxName}`;
+      source = 'region';
+    } else {
+      ratePercent = baseTaxRate;
+      ruleId = 'default';
+      label = baseTaxName;
+      source = 'default';
+    }
+
+    const existing = groupMap.get(ruleId);
+    if (existing) {
+      existing.taxableAmount += itemTaxable;
+    } else {
+      groupMap.set(ruleId, {
+        id: ruleId,
+        label,
+        ratePercent,
+        taxableAmount: itemTaxable,
+        taxInclusive: baseTaxInclusive,
+        source,
+      });
+    }
+  }
+
+  const taxBreakdown: TaxBreakdownLine[] = [];
+  let taxAmount = 0;
+  let exclusiveTaxAdded = 0;
+
+  for (const group of groupMap.values()) {
+    const groupTaxable = Math.max(0, group.taxableAmount);
+    const rate = group.ratePercent / 100;
+    let groupTax = 0;
+    if (group.ratePercent > 0 && groupTaxable > 0) {
+      if (group.taxInclusive) {
+        groupTax = roundAmount(groupTaxable - groupTaxable / (1 + rate), taxCurrency);
+      } else {
+        groupTax = roundAmount(groupTaxable * rate, taxCurrency);
+        exclusiveTaxAdded += groupTax;
+      }
+    }
+    taxAmount += groupTax;
+    taxBreakdown.push({
+      id: group.id,
+      label: group.label,
+      ratePercent: group.ratePercent,
+      taxableAmount: roundAmount(groupTaxable, taxCurrency),
+      taxAmount: groupTax,
+      taxInclusive: group.taxInclusive,
+      source: group.source,
+    });
+  }
+
+  taxAmount = roundAmount(taxAmount, taxCurrency);
+  const totalAmount = roundAmount(taxableBase + exclusiveTaxAdded, taxCurrency);
+  const effectiveTaxRatePercent =
+    taxBreakdown.length === 1
+      ? taxBreakdown[0].ratePercent
+      : taxableBase > 0
+        ? Number(((taxAmount / (baseTaxInclusive ? Math.max(0.01, taxableBase - taxAmount) : taxableBase)) * 100).toFixed(2))
+        : baseTaxRate;
 
   return {
     subtotal,
@@ -492,6 +694,10 @@ export function calculateOrderTotals(
     orderDiscountAmount,
     taxAmount,
     totalAmount,
+    taxRegionId,
+    taxRegionName,
+    effectiveTaxRatePercent,
+    taxBreakdown,
   };
 }
 
@@ -536,4 +742,132 @@ export function recalculateCartItemQuantity(
   };
   const totals = calculateCartItemTotals(updatedBase, taxCurrency);
   return { ...updatedBase, ...totals };
+}
+
+export const LOYALTY_AMOUNT_PER_POINT = 10;
+export const LOYALTY_REDEEM_VALUE_PER_POINT = 1;
+
+export interface LoyaltyRedemptionResult {
+  pointsRedeemed: number;
+  maxRedeemablePoints: number;
+  discountAmount: number;
+  finalTotalAmount: number;
+}
+
+export function calculateLoyaltyPoints(
+  transactionTotal: number,
+  options?: {
+    transactionType?: Transaction['type'];
+    hasCustomer?: boolean;
+    amountPerPoint?: number;
+  },
+): number {
+  if (options?.transactionType && options.transactionType !== 'sale') {
+    return 0;
+  }
+  if (options?.hasCustomer === false) {
+    return 0;
+  }
+  const safeTotal = safeNonNegative(transactionTotal, 0);
+  const step =
+    options?.amountPerPoint && Number.isFinite(options.amountPerPoint) && options.amountPerPoint > 0
+      ? options.amountPerPoint
+      : LOYALTY_AMOUNT_PER_POINT;
+  return Math.floor(safeTotal / step);
+}
+
+export function calculateLoyaltyRedemption(
+  orderTotalBeforeLoyalty: number,
+  availablePoints: number,
+  requestedPoints: number,
+  options?: {
+    transactionType?: Transaction['type'];
+    hasCustomer?: boolean;
+    valuePerPoint?: number;
+  },
+): LoyaltyRedemptionResult {
+  const safeOrderTotal = safeNonNegative(orderTotalBeforeLoyalty, 0);
+  const safeAvailable = Math.max(0, Math.floor(safeNonNegative(availablePoints, 0)));
+  const safeRequested = Math.max(0, Math.floor(safeNonNegative(requestedPoints, 0)));
+  const stepValue =
+    options?.valuePerPoint && Number.isFinite(options.valuePerPoint) && options.valuePerPoint > 0
+      ? options.valuePerPoint
+      : LOYALTY_REDEEM_VALUE_PER_POINT;
+
+  if (
+    (options?.transactionType && options.transactionType !== 'sale') ||
+    options?.hasCustomer === false ||
+    safeOrderTotal <= 0 ||
+    safeAvailable <= 0
+  ) {
+    return {
+      pointsRedeemed: 0,
+      maxRedeemablePoints: 0,
+      discountAmount: 0,
+      finalTotalAmount: Number(safeOrderTotal.toFixed(2)),
+    };
+  }
+
+  const maxPointsByTotal = Math.floor(safeOrderTotal / stepValue);
+  const maxRedeemablePoints = Math.min(safeAvailable, maxPointsByTotal);
+  const pointsRedeemed = Math.min(maxRedeemablePoints, safeRequested);
+  const discountAmount = Number(
+    Math.min(safeOrderTotal, pointsRedeemed * stepValue).toFixed(2),
+  );
+  const finalTotalAmount = Number(Math.max(0, safeOrderTotal - discountAmount).toFixed(2));
+
+  return {
+    pointsRedeemed,
+    maxRedeemablePoints,
+    discountAmount,
+    finalTotalAmount,
+  };
+}
+
+export function buildCustomerReference(
+  customer?: Pick<Customer, 'id' | 'name' | 'phone' | 'email' | 'group'> | null,
+  fallbackCustomerId?: string | null,
+  fallbackCustomerName?: string | null,
+  customReferenceCode?: string | null,
+): TransactionCustomerReference {
+  const cleanCode =
+    typeof customReferenceCode === 'string' && customReferenceCode.trim()
+      ? customReferenceCode.trim().slice(0, 80)
+      : '';
+
+  if (customer && customer.id) {
+    return {
+      customerId: customer.id,
+      name: customer.name || fallbackCustomerName?.trim() || 'Customer',
+      phone: customer.phone || '',
+      email: customer.email || '',
+      group: customer.group || 'regular',
+      referenceCode: cleanCode || customer.id,
+    };
+  }
+
+  const trimmedId =
+    typeof fallbackCustomerId === 'string' && fallbackCustomerId.trim()
+      ? fallbackCustomerId.trim()
+      : null;
+
+  if (trimmedId) {
+    return {
+      customerId: trimmedId,
+      name: fallbackCustomerName?.trim() || 'Customer',
+      phone: '',
+      email: '',
+      group: 'regular',
+      referenceCode: cleanCode || trimmedId,
+    };
+  }
+
+  return {
+    customerId: null,
+    name: fallbackCustomerName?.trim() || 'Walk-in Customer',
+    phone: '',
+    email: '',
+    group: 'walk_in',
+    referenceCode: cleanCode || 'WALK-IN',
+  };
 }

@@ -1,7 +1,7 @@
 import express from 'express';
 import fs from 'fs';
 import { db, writeAuditLog } from '../db.ts';
-import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.ts';
+import { requireAuth, requirePermission, type AuthenticatedRequest } from '../auth.ts';
 import { HttpError, parseFiniteNumber } from '../httpUtils.ts';
 import { applyInventoryAdjustment } from './inventoryRoutes.ts';
 import {
@@ -47,7 +47,7 @@ supplierRouter.get('/suppliers/documents', requireAuth, (_req, res) => {
 supplierRouter.post(
   '/suppliers/documents',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<SupplierDocumentUploadPayload>;
     const supplierName =
@@ -228,7 +228,7 @@ supplierRouter.get('/supplier-documents/:id/file', requireAuth, (req, res) => {
 supplierRouter.delete(
   '/suppliers/documents/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT * FROM supplier_documents WHERE id = ?').get(id) as
@@ -266,7 +266,7 @@ supplierRouter.delete(
 supplierRouter.post(
   '/suppliers/record-order',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<RecordSupplierOrderPayload>;
     const supplierName =
@@ -378,7 +378,7 @@ supplierRouter.post(
 supplierRouter.post(
   '/suppliers',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const body = (req.body || {}) as Partial<SupplierSavePayload>;
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 140) : '';
@@ -474,7 +474,7 @@ supplierRouter.post(
 supplierRouter.patch(
   '/suppliers/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id) as
@@ -610,7 +610,7 @@ supplierRouter.patch(
 supplierRouter.delete(
   '/suppliers/:id',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('modify_inventory', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const existing = db.prepare('SELECT id, name FROM suppliers WHERE id = ?').get(id) as

@@ -1,6 +1,11 @@
 import express from 'express';
 import { clearDemoDataset, db, seedDemoDataset, writeAuditLog } from '../db.ts';
-import { requireAuth, requireRole, type AuthenticatedRequest } from '../auth.ts';
+import {
+  requireAuth,
+  requirePermission,
+  userHasPermission,
+  type AuthenticatedRequest,
+} from '../auth.ts';
 import { applyInventoryAdjustment } from './inventoryRoutes.ts';
 import { applyTransactionCreation } from './posRoutes.ts';
 import {
@@ -29,6 +34,9 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
   for (const mut of mutations) {
     try {
       if (mut.type === 'CREATE_TRANSACTION') {
+        if (!userHasPermission(req.authUser, 'pos_checkout')) {
+          throw new Error('Permission denied (pos_checkout).');
+        }
         const out = applyTransactionCreation(
           mut.payload as Transaction,
           req.authUser!.id,
@@ -39,6 +47,9 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
           status: out.duplicate ? 'duplicate' : 'applied',
         });
       } else if (mut.type === 'ADJUST_INVENTORY') {
+        if (!userHasPermission(req.authUser, 'modify_inventory')) {
+          throw new Error('Permission denied (modify_inventory).');
+        }
         const adj = mut.payload as {
           inventoryItemId: string;
           movementType?: StockMovementType;
@@ -79,7 +90,7 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
 adminRouter.post(
   '/demo/seed',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_settings', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     seedDemoDataset();
     writeAuditLog(
@@ -97,7 +108,7 @@ adminRouter.post(
 adminRouter.post(
   '/demo/clear',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_settings', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     clearDemoDataset();
     writeAuditLog(
@@ -115,7 +126,7 @@ adminRouter.post(
 adminRouter.get(
   '/backup/export',
   requireAuth,
-  requireRole(['admin']),
+  requirePermission('manage_users', ['admin']),
   (req: AuthenticatedRequest, res) => {
     const settingsRow = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get('app_settings') as
       | { value_json: string }
@@ -159,7 +170,7 @@ adminRouter.get('/alerts/critical-config', requireAuth, (_req, res) => {
 adminRouter.put(
   '/alerts/critical-config',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_settings', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
     const incoming = req.body || {};
     const validation = validateCriticalAlertConfig(incoming);
@@ -200,7 +211,7 @@ adminRouter.get('/alerts/critical-events', requireAuth, (req, res) => {
 adminRouter.post(
   '/alerts/critical-events/test',
   requireAuth,
-  requireRole(['admin', 'manager']),
+  requirePermission('manage_settings', ['admin', 'manager']),
   async (req: AuthenticatedRequest, res, next) => {
     try {
       const simulateOffHours = req.body?.simulateOffHours !== false;

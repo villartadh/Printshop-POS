@@ -191,6 +191,12 @@ describe('Server Financial & Accounting Math Consistency', () => {
     expect(splitRes.body.transaction.amountPaid).toBe(600);
     expect(splitRes.body.transaction.changeAmount).toBe(100);
     expect(splitRes.body.transaction.balanceDue).toBe(0);
+    expect(splitRes.body.transaction.loyaltyPointsEarned).toBe(60);
+    expect(splitRes.body.transaction.customerReference).toMatchObject({
+      customerId,
+      name: 'Accounting Client',
+      referenceCode: customerId,
+    });
 
     // 2. Partial credit sale: total 500, Cash 150 -> amountPaid = 150, balanceDue = 350
     const partialRes = await request(app)
@@ -211,6 +217,7 @@ describe('Server Financial & Accounting Math Consistency', () => {
     expect(partialRes.status).toBe(201);
     expect(partialRes.body.transaction.paymentStatus).toBe('partial');
     expect(partialRes.body.transaction.balanceDue).toBe(350);
+    expect(partialRes.body.transaction.loyaltyPointsEarned).toBe(50);
 
     // 3. Pay customer balance with overpayment (500 tendered on 350 due -> clamps at 350)
     const payBalRes = await request(app)
@@ -231,10 +238,10 @@ describe('Server Financial & Accounting Math Consistency', () => {
         loyaltyPoints: number;
       }>
     ).find((c) => c.id === customerId)!;
-    // Total spent: 600 + 150 + 350 = 1100; outstandingBalance = 0; points = 60 + 15 = 75
+    // Total spent: 600 + 150 + 350 = 1100; outstandingBalance = 0; points based on transaction totals = 60 + 50 = 110
     expect(cust.totalSpent).toBe(1100);
     expect(cust.outstandingBalance).toBe(0);
-    expect(cust.loyaltyPoints).toBe(75);
+    expect(cust.loyaltyPoints).toBe(110);
 
     const shift = (
       bootstrapRes.body.shifts as Array<{
@@ -310,7 +317,7 @@ describe('Server Financial & Accounting Math Consistency', () => {
     ).find((c) => c.id === customerId)!;
     expect(cust.totalSpent).toBe(1100);
     expect(cust.outstandingBalance).toBe(0);
-    expect(cust.loyaltyPoints).toBe(75);
+    expect(cust.loyaltyPoints).toBe(110);
 
     const shift = (
       bootstrapRes.body.shifts as Array<{

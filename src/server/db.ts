@@ -52,6 +52,7 @@ export function initDatabase() {
       pin_hash TEXT NOT NULL DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
       preferred_landing_module TEXT DEFAULT 'pos',
+      custom_permissions_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL
     );
 
@@ -200,6 +201,10 @@ export function initDatabase() {
       type TEXT NOT NULL CHECK(type IN ('sale', 'quotation', 'held')),
       customer_id TEXT,
       customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+      customer_reference_json TEXT NOT NULL DEFAULT '{}',
+      loyalty_points_earned INTEGER NOT NULL DEFAULT 0,
+      loyalty_points_redeemed INTEGER NOT NULL DEFAULT 0,
+      loyalty_discount_amount REAL NOT NULL DEFAULT 0,
       cashier_id TEXT NOT NULL,
       cashier_name TEXT NOT NULL,
       shift_id TEXT,
@@ -210,6 +215,10 @@ export function initDatabase() {
       order_discount_value REAL NOT NULL DEFAULT 0,
       order_discount_amount REAL NOT NULL DEFAULT 0,
       tax_amount REAL NOT NULL DEFAULT 0,
+      tax_region_id TEXT,
+      tax_region_name TEXT NOT NULL DEFAULT '',
+      tax_rate_percent REAL NOT NULL DEFAULT 0,
+      tax_breakdown_json TEXT NOT NULL DEFAULT '[]',
       total_amount REAL NOT NULL,
       amount_paid REAL NOT NULL DEFAULT 0,
       change_amount REAL NOT NULL DEFAULT 0,
@@ -365,6 +374,17 @@ export function initDatabase() {
   ensureColumn('stock_movements', 'occurred_at', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('stock_movements', 'ordered_at', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('stock_movements', 'expected_delivery_at', "TEXT NOT NULL DEFAULT ''");
+
+  ensureColumn('users', 'custom_permissions_json', "TEXT NOT NULL DEFAULT '{}'");
+
+  ensureColumn('transactions', 'customer_reference_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn('transactions', 'loyalty_points_earned', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('transactions', 'loyalty_points_redeemed', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('transactions', 'loyalty_discount_amount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('transactions', 'tax_region_id', 'TEXT');
+  ensureColumn('transactions', 'tax_region_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('transactions', 'tax_rate_percent', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('transactions', 'tax_breakdown_json', "TEXT NOT NULL DEFAULT '[]'");
 
   // Ensure default supply categories exist
   const supplyCatCount = (
@@ -656,11 +676,12 @@ export function seedDemoDataset() {
 
     const insertTxn = db.prepare(`
       INSERT OR IGNORE INTO transactions (
-        id, receipt_number, client_mutation_id, type, customer_id, customer_name, cashier_id,
+        id, receipt_number, client_mutation_id, type, customer_id, customer_name,
+        customer_reference_json, loyalty_points_earned, loyalty_points_redeemed, loyalty_discount_amount, cashier_id,
         cashier_name, shift_id, items_json, subtotal, item_discounts_total, order_discount_type,
         order_discount_value, order_discount_amount, tax_amount, total_amount, amount_paid,
         change_amount, balance_due, payment_status, payments_json, notes, sync_status, is_demo, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     `);
     for (const t of DEMO_TRANSACTIONS) {
       insertTxn.run(
@@ -670,6 +691,10 @@ export function seedDemoDataset() {
         t.type,
         t.customerId,
         t.customerName,
+        JSON.stringify(t.customerReference || {}),
+        t.loyaltyPointsEarned ?? 0,
+        t.loyaltyPointsRedeemed ?? 0,
+        t.loyaltyDiscountAmount ?? 0,
         t.cashierId,
         t.cashierName,
         t.shiftId,
