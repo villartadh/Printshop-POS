@@ -20,6 +20,7 @@ import { CustomersModule } from '../../modules/customers/CustomersModule.tsx';
 import { ExpensesReportsModule } from '../../modules/finance/ExpensesReportsModule.tsx';
 import { ShiftsModule } from '../../modules/shifts/ShiftsModule.tsx';
 import { DevicesModule } from '../../modules/devices/DevicesModule.tsx';
+import { OfflineSyncManager } from '../../modules/sync/OfflineSyncManager.tsx';
 import { SettingsModule } from '../../modules/settings/SettingsModule.tsx';
 import { ApiDocsPage } from '../../modules/docs/ApiDocsPage.tsx';
 
@@ -123,6 +124,8 @@ export const AppShell: React.FC = () => {
         return <ShiftsModule />;
       case 'devices':
         return <DevicesModule />;
+      case 'sync-manager':
+        return <OfflineSyncManager />;
       case 'settings':
         return <SettingsModule />;
       case 'api-docs':
@@ -203,15 +206,28 @@ export const AppShell: React.FC = () => {
                     : `Online · ${Math.max(outbox.length, offlineDbStatus.outboxCount)} local IndexedDB change(s) pending sync`}
               </span>
             </div>
-            {isOnline && !isSyncing && Math.max(outbox.length, offlineDbStatus.outboxCount) > 0 && (
-              <button
-                type="button"
-                onClick={() => void syncNow({ includeConflicts: true })}
-                className="text-xs font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
-              >
-                Sync Now
-              </button>
-            )}
+            <div className="flex items-center gap-3 shrink-0">
+              {isOnline && !isSyncing && Math.max(outbox.length, offlineDbStatus.outboxCount) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void syncNow({ includeConflicts: true })}
+                  className="text-xs font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
+                >
+                  Sync Now
+                </button>
+              )}
+              {activeModule !== 'sync-manager' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('sync-manager')}
+                  className="text-xs font-semibold text-[var(--pos-text)] hover:text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
+                >
+                  {outbox.some((m) => m.status === 'conflict' || m.status === 'failed')
+                    ? 'Resolve Conflicts →'
+                    : 'Sync Manager →'}
+                </button>
+              )}
+            </div>
           </div>
         )}
 

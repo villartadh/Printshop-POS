@@ -16,6 +16,10 @@ import type {
   CriticalAlertTriggerReason,
   InventoryItem,
 } from '../shared/types.ts';
+import {
+  evaluateCriticalSupplyThresholds,
+  type InventoryMonitorEvaluation,
+} from '../services/inventoryMonitorService.ts';
 
 function genEventId(): string {
   return `calert_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -453,4 +457,9 @@ export async function evaluateAndDispatchCriticalAlerts(options?: {
     triggeredEvents: createdEvents,
     scheduleStatus,
   };
+}
+
+export function evaluateBackgroundReorderThresholdMonitor(): InventoryMonitorEvaluation {
+  const items = loadInventoryForAlerts();
+  return evaluateCriticalSupplyThresholds(items);
 }

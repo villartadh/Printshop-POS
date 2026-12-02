@@ -1364,6 +1364,28 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
     ],
   },
 
+  'GET /alerts/reorder-monitor': {
+    summary: 'Evaluate live supply reorder threshold alerts',
+    description:
+      'Runs the background inventory reorder threshold evaluator against current inventory items and returns triggered critical printing supply alerts.',
+    responses: [
+      {
+        status: 200,
+        label: 'OK',
+        description: 'Current supply reorder monitor evaluation snapshot.',
+        example: {
+          checkedAt: '2026-12-01T08:00:00.000Z',
+          monitoredSupplyCount: 12,
+          criticalCount: 1,
+          warningCount: 2,
+          alertSignature: 'inv-1:critical:2',
+          triggeredAlerts: [],
+        },
+      },
+      ERR_401,
+    ],
+  },
+
   'POST /alerts/critical-events/test': {
     summary: 'Trigger test critical stock alert check',
     description: 'Evaluates current inventory items against minimum thresholds immediately (simulating off-hours by default).',

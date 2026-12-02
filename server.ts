@@ -5,20 +5,33 @@ import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './src/server/app.ts';
-import { evaluateAndDispatchCriticalAlerts } from './src/server/criticalAlertService.ts';
+import {
+  evaluateAndDispatchCriticalAlerts,
+  evaluateBackgroundReorderThresholdMonitor,
+} from './src/server/criticalAlertService.ts';
 import { initDatabase } from './src/server/db.ts';
 
 async function startServer() {
   initDatabase();
 
-  // Periodic background monitor for weekend/off-hours critical stock breaches
+  // Periodic background monitor for inventory reorder thresholds and off-hours critical breaches
   setTimeout(() => {
+    try {
+      evaluateBackgroundReorderThresholdMonitor();
+    } catch (err) {
+      console.error('Initial reorder threshold monitor check failed:', err);
+    }
     void evaluateAndDispatchCriticalAlerts().catch((err) => {
       console.error('Initial critical alert monitor check failed:', err);
     });
   }, 3000).unref();
 
   const alertMonitorInterval = setInterval(() => {
+    try {
+      evaluateBackgroundReorderThresholdMonitor();
+    } catch (err) {
+      console.error('Reorder threshold monitor check failed:', err);
+    }
     void evaluateAndDispatchCriticalAlerts().catch((err) => {
       console.error('Critical alert monitor check failed:', err);
     });

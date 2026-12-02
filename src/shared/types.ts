@@ -46,6 +46,7 @@ export type ModuleId =
   | 'finance'
   | 'shifts'
   | 'devices'
+  | 'sync-manager'
   | 'settings'
   | 'api-docs';
 

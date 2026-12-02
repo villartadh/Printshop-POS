@@ -7,11 +7,14 @@ import {
   calculateLoyaltyRedemption,
   formatCurrency,
 } from '../../shared/pricingEngine.ts';
+import { calculateCheckoutRewardsProjection } from '../../shared/customerRewards.ts';
 import type {
+  Customer,
   PaymentEntry,
   PaymentMethodConfig,
   TaxBreakdownLine,
   TaxRegionRule,
+  Transaction,
 } from '../../shared/types.ts';
 import { Button, Input, Select } from '../../components/ui/Primitives.tsx';
 import { BottomSheet, Modal } from '../../components/ui/Overlays.tsx';
@@ -31,6 +34,8 @@ interface CheckoutModalProps {
   regionalTaxRates?: TaxRegionRule[];
   selectedTaxRegionId?: string;
   onChangeTaxRegion?: (regionId: string) => void;
+  customer?: Customer | null;
+  customerTransactions?: Transaction[];
   customerName: string;
   hasLinkedCustomer?: boolean;
   customerAvailablePoints?: number;
@@ -53,6 +58,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   regionalTaxRates = [],
   selectedTaxRegionId = '',
   onChangeTaxRegion,
+  customer = null,
+  customerTransactions = [],
   customerName,
   hasLinkedCustomer = false,
   customerAvailablePoints = 0,
@@ -103,15 +110,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const parsedRequestedPoints = redeemEnabled
     ? Math.max(0, Math.floor(Number(pointsToRedeemInput) || 0))
     : 0;
-  const loyaltyRedemption = calculateLoyaltyRedemption(
-    totalAmount,
+  const rewardsProjection = calculateCheckoutRewardsProjection({
+    customer,
+    hasLinkedCustomer,
     availablePoints,
-    parsedRequestedPoints,
-    {
-      transactionType: 'sale',
-      hasCustomer: hasLinkedCustomer,
-    },
-  );
+    transactions: customerTransactions,
+    orderTotalBeforeLoyalty: totalAmount,
+    pointsToRedeem: parsedRequestedPoints,
+  });
+  const loyaltyRedemption = {
+    pointsRedeemed: rewardsProjection.pointsRedeemed,
+    maxRedeemablePoints: rewardsProjection.maxRedeemablePoints,
+    discountAmount: rewardsProjection.discountAmount,
+    finalTotalAmount: rewardsProjection.payableTotal,
+  };
   const payableTotal = loyaltyRedemption.finalTotalAmount;
 
   const paidSoFar = splitPayments.reduce((s, p) => s + p.amount, 0);
@@ -313,49 +325,122 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
         </div>
       )}
 
-      {canRedeemLoyalty && (
-        <div className="p-3 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)]/50 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <label className="flex items-center gap-2 text-xs font-semibold text-[var(--pos-text)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={redeemEnabled}
-                onChange={(e) => handleToggleRedeem(e.target.checked)}
-                className="h-4 w-4 accent-[var(--pos-primary)]"
-              />
-              <Award className="w-3.5 h-3.5 text-[var(--pos-primary)]" />
-              <span>Redeem Points</span>
-            </label>
-            <span className="text-[11px] font-mono-num text-[var(--pos-text-muted)]">
-              Available: {availablePoints.toLocaleString()} pts (1 pt ={' '}
-              {formatCurrency(LOYALTY_REDEEM_VALUE_PER_POINT, taxCurr)})
-            </span>
+      {hasLinkedCustomer && (
+        <div
+          data-testid="checkout-customer-rewards"
+          className="p-3 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)]/50 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--pos-text)]">
+              <Award className="w-3.5 h-3.5 text-[var(--pos-primary)] shrink-0" />
+              <span>Customer Rewards · {customerName}</span>
+            </div>
+            <div className="text-xs font-mono-num font-bold text-[var(--pos-primary)]" data-testid="checkout-loyalty-balance">
+              Balance: {rewardsProjection.currentBalance.toLocaleString()} pts
+            </div>
           </div>
 
-          {redeemEnabled && (
-            <div className="flex flex-wrap items-end gap-2.5">
-              <div className="flex-1 min-w-[140px]">
-                <Input
-                  label={`Points to Redeem (max ${maxRedemption.maxRedeemablePoints})`}
-                  type="number"
-                  min="0"
-                  max={maxRedemption.maxRedeemablePoints}
-                  step="1"
-                  value={pointsToRedeemInput}
-                  onChange={(e) => handlePointsInputChange(e.target.value)}
-                />
+          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[var(--pos-border)]/70 text-[11px]">
+            <div>
+              <div className="text-[var(--pos-text-muted)]">Current Balance</div>
+              <div className="font-mono-num font-semibold text-[var(--pos-text)]">
+                {rewardsProjection.currentBalance.toLocaleString()} pts (
+                {formatCurrency(rewardsProjection.redeemableValue, taxCurr)})
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => handlePointsInputChange(String(maxRedemption.maxRedeemablePoints))}
+            </div>
+            <div>
+              <div className="text-[var(--pos-text-muted)]">Order Reward</div>
+              <div
+                className="font-mono-num font-semibold text-[#16A34A]"
+                data-testid="checkout-loyalty-earned"
               >
-                Use Max ({maxRedemption.maxRedeemablePoints})
-              </Button>
-              <div className="text-xs font-mono-num font-semibold text-[#16A34A] pb-2">
-                Discount: -{formatCurrency(loyaltyRedemption.discountAmount, taxCurr)}
+                +{rewardsProjection.pointsEarnedThisOrder} pts
               </div>
+            </div>
+            <div>
+              <div className="text-[var(--pos-text-muted)]">After Checkout</div>
+              <div
+                className="font-mono-num font-semibold text-[var(--pos-text)]"
+                data-testid="checkout-loyalty-projected"
+              >
+                {rewardsProjection.projectedBalanceAfterOrder.toLocaleString()} pts
+              </div>
+            </div>
+          </div>
+
+          {rewardsProjection.rewardsSummary &&
+            rewardsProjection.rewardsSummary.totalPurchasesCount > 0 && (
+              <div className="pt-1.5 border-t border-[var(--pos-border)]/70 space-y-1 text-[11px]">
+                <div className="flex items-center justify-between text-[var(--pos-text-muted)]">
+                  <span>
+                    Purchase History ({rewardsProjection.rewardsSummary.totalPurchasesCount} order
+                    {rewardsProjection.rewardsSummary.totalPurchasesCount === 1 ? '' : 's'})
+                  </span>
+                  <span className="font-mono-num font-medium text-[var(--pos-text)]">
+                    Lifetime {formatCurrency(rewardsProjection.rewardsSummary.totalLifetimeSpend, taxCurr)}
+                  </span>
+                </div>
+                {rewardsProjection.rewardsSummary.recentPurchases.slice(0, 2).map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-2 text-[var(--pos-text-muted)] font-mono-num"
+                  >
+                    <span className="truncate">
+                      {p.receiptNumber} · {new Date(p.createdAt).toLocaleDateString()}
+                    </span>
+                    <span className="shrink-0">
+                      {formatCurrency(p.totalAmount, taxCurr)}
+                      {p.loyaltyPointsEarned > 0 ? ` (+${p.loyaltyPointsEarned} pts)` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+          {canRedeemLoyalty && (
+            <div className="pt-2 border-t border-[var(--pos-border)]/70 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-semibold text-[var(--pos-text)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={redeemEnabled}
+                    onChange={(e) => handleToggleRedeem(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--pos-primary)]"
+                  />
+                  <span>Redeem Points</span>
+                </label>
+                <span className="text-[11px] font-mono-num text-[var(--pos-text-muted)]">
+                  Available: {availablePoints.toLocaleString()} pts (1 pt ={' '}
+                  {formatCurrency(LOYALTY_REDEEM_VALUE_PER_POINT, taxCurr)})
+                </span>
+              </div>
+
+              {redeemEnabled && (
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="flex-1 min-w-[140px]">
+                    <Input
+                      label={`Points to Redeem (max ${maxRedemption.maxRedeemablePoints})`}
+                      type="number"
+                      min="0"
+                      max={maxRedemption.maxRedeemablePoints}
+                      step="1"
+                      value={pointsToRedeemInput}
+                      onChange={(e) => handlePointsInputChange(e.target.value)}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handlePointsInputChange(String(maxRedemption.maxRedeemablePoints))}
+                  >
+                    Use Max ({maxRedemption.maxRedeemablePoints})
+                  </Button>
+                  <div className="text-xs font-mono-num font-semibold text-[#16A34A] pb-2">
+                    Discount: -{formatCurrency(loyaltyRedemption.discountAmount, taxCurr)}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

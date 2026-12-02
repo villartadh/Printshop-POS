@@ -6,6 +6,7 @@ import {
   LOYALTY_REDEEM_VALUE_PER_POINT,
   formatCurrency,
 } from '../../shared/pricingEngine.ts';
+import { summarizeCustomerRewards } from '../../shared/customerRewards.ts';
 import type { Customer, TaxAndCurrencyConfig, Transaction } from '../../shared/types.ts';
 
 export interface LoyaltyProps {
@@ -35,6 +36,11 @@ export const Loyalty: React.FC<LoyaltyProps> = ({
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [customer.id, transactions]);
+
+  const rewardsSummary = useMemo(
+    () => summarizeCustomerRewards(customer, transactions),
+    [customer, transactions],
+  );
 
   const totalPoints = Math.max(0, Math.floor(customer.loyaltyPoints || 0));
   const redeemableValue = totalPoints * LOYALTY_REDEEM_VALUE_PER_POINT;
@@ -79,6 +85,29 @@ export const Loyalty: React.FC<LoyaltyProps> = ({
           </div>
         </div>
       </div>
+
+      {rewardsSummary && (
+        <div className="grid grid-cols-3 gap-2.5 text-xs pb-2 border-b border-[var(--pos-border)]">
+          <div>
+            <div className="text-[11px] text-[var(--pos-text-muted)]">Purchases</div>
+            <div className="font-mono-num font-semibold text-[var(--pos-text)]">
+              {rewardsSummary.totalPurchasesCount} orders
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[var(--pos-text-muted)]">Lifetime Spend</div>
+            <div className="font-mono-num font-semibold text-[var(--pos-text)]">
+              {formatCurrency(rewardsSummary.totalLifetimeSpend, taxCurrency)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[var(--pos-text-muted)]">History Earned</div>
+            <div className="font-mono-num font-semibold text-[#16A34A]">
+              +{rewardsSummary.totalPointsEarnedFromHistory.toLocaleString()} pts
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs">

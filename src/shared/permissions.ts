@@ -285,6 +285,7 @@ export function canAccessModule(
         hasPermission(user, settings, 'manage_users')
       );
     case 'devices':
+    case 'sync-manager':
     case 'api-docs':
       return true;
     default:

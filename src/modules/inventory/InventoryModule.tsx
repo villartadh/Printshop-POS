@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BellRing, MoreHorizontal, Plus, RefreshCw, ScanBarcode, Search, Trash2, Truck, Upload, X } from 'lucide-react';
+import { AlertTriangle, BellRing, MoreHorizontal, Plus, QrCode, RefreshCw, ScanBarcode, Search, Trash2, Truck, Upload, X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import {
@@ -99,6 +99,7 @@ export const InventoryModule: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<InventoryItem | null>(null);
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
   const [labelPrintTargets, setLabelPrintTargets] = useState<InventoryItem[] | null>(null);
+  const [labelPrintSymbol, setLabelPrintSymbol] = useState<'code128' | 'qr'>('code128');
   const [supplierCsvOpen, setSupplierCsvOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -247,6 +248,14 @@ export const InventoryModule: React.FC = () => {
     setEditingItem(null);
     setPrefillBarcode(undefined);
     setItemModalOpen(true);
+  };
+
+  const openLabelPrintModal = (
+    targets: InventoryItem[],
+    symbol: 'code128' | 'qr' = 'code128',
+  ) => {
+    setLabelPrintSymbol(symbol);
+    setLabelPrintTargets(targets);
   };
 
   const openEditItemModal = (item: InventoryItem) => {
@@ -446,6 +455,19 @@ export const InventoryModule: React.FC = () => {
               </div>
             )}
           </div>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="whitespace-nowrap shrink-0"
+            disabled={inventory.length === 0}
+            onClick={() =>
+              openLabelPrintModal(visibleItems.length > 0 ? visibleItems : inventory, 'qr')
+            }
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            QR Labels
+          </Button>
 
           {canEditCatalog && (
             <>
@@ -725,7 +747,8 @@ export const InventoryModule: React.FC = () => {
               : undefined
           }
           onBulkUpdate={bulkUpdateInventoryItems}
-          onPrintLabels={(targets) => setLabelPrintTargets(targets)}
+          onPrintLabels={(targets) => openLabelPrintModal(targets, 'code128')}
+          onPrintQrLabels={(targets) => openLabelPrintModal(targets, 'qr')}
           onRowClick={(item) => setDetailItemId(item.id)}
           sortKey={sortKey}
           sortDir={sortDir}
@@ -812,6 +835,7 @@ export const InventoryModule: React.FC = () => {
         canEdit={canEditCatalog}
         onEditItem={openEditItemModal}
         onAdjustStock={openAdjustModal}
+        onPrintQrLabel={(target) => openLabelPrintModal([target], 'qr')}
       />
 
       {/* Reusable Add / Edit InventoryItem Dialog */}
@@ -830,7 +854,7 @@ export const InventoryModule: React.FC = () => {
         onSave={handleSaveItem}
       />
 
-      {/* Printable Barcode Label Sheet Modal */}
+      {/* Printable QR & Barcode Label Sheet Modal */}
       <InventoryLabelPrintModal
         open={Boolean(labelPrintTargets)}
         onClose={() => setLabelPrintTargets(null)}
@@ -838,6 +862,7 @@ export const InventoryModule: React.FC = () => {
         allInventory={inventory}
         taxAndCurrency={taxCurr}
         businessName={settings.branding.businessName}
+        initialSymbol={labelPrintSymbol}
       />
 
       {/* Supplier CSV Upload & Auto-Mapping Modal */}

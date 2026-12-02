@@ -25,6 +25,7 @@ export const DEFAULT_MODULE_ORDER: ModuleId[] = [
   'finance',
   'shifts',
   'devices',
+  'sync-manager',
   'settings',
   'api-docs',
 ];

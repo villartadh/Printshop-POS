@@ -1,5 +1,5 @@
 import React, { useId, useMemo } from 'react';
-import { ArrowUpDown, Edit2, TrendingDown, TrendingUp } from 'lucide-react';
+import { ArrowUpDown, Edit2, QrCode, TrendingDown, TrendingUp } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -32,6 +32,7 @@ export interface StockMovementModalProps {
   canEdit?: boolean;
   onEditItem?: (item: InventoryItem) => void;
   onAdjustStock?: (item: InventoryItem) => void;
+  onPrintQrLabel?: (item: InventoryItem) => void;
 }
 
 interface CostHistoryPoint {
@@ -88,6 +89,7 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
   canEdit = false,
   onEditItem,
   onAdjustStock,
+  onPrintQrLabel,
 }) => {
   const rawId = useId();
   const gradientId = `costSpark_${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -230,6 +232,19 @@ export const StockMovementModal: React.FC<StockMovementModalProps> = ({
       footer={
         item ? (
           <>
+            {onPrintQrLabel && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onPrintQrLabel(item);
+                }}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Print QR Label
+              </Button>
+            )}
             {canEdit && onEditItem && (
               <Button
                 variant="secondary"

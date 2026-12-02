@@ -6,13 +6,20 @@ import {
   Minus,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Square,
 } from 'lucide-react';
 import type { InventoryItem } from '../../types/inventory.ts';
 import type { TaxAndCurrencyConfig } from '../../shared/types.ts';
 import { DEFAULT_SETTINGS } from '../../shared/defaults.ts';
-import { extractSupplierInfo } from '../../shared/inventoryModel.ts';
+import {
+  buildInventoryQrPayload,
+  formatInventoryLabelDetails,
+  resolveInventoryLabelCode,
+  type InventoryLabelCodeSource,
+  type QrPayloadMode,
+} from '../../shared/inventoryQrLabel.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
 import { Button, Select } from '../ui/Primitives.tsx';
 import { EmptyState, Modal } from '../ui/Overlays.tsx';
@@ -26,7 +33,7 @@ type LabelLayoutPreset =
   | 'thermal_50x30'
   | 'thermal_80x40';
 
-type BarcodeValueSource = 'sku' | 'barcode' | 'supplier_sku';
+type BarcodeValueSource = InventoryLabelCodeSource;
 
 interface LayoutPresetConfig {
   id: LabelLayoutPreset;
@@ -111,6 +118,7 @@ export interface InventoryLabelPrintModalProps {
   allInventory?: InventoryItem[];
   taxAndCurrency?: TaxAndCurrencyConfig;
   businessName?: string;
+  initialSymbol?: 'code128' | 'qr';
 }
 
 export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> = ({
@@ -120,14 +128,17 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
   allInventory = [],
   taxAndCurrency = DEFAULT_SETTINGS.taxAndCurrency,
   businessName = '',
+  initialSymbol = 'code128',
 }) => {
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const [presetId, setPresetId] = useState<LabelLayoutPreset>('sheet_3col');
-  const [labelSymbol, setLabelSymbol] = useState<'code128' | 'qr'>('code128');
+  const [labelSymbol, setLabelSymbol] = useState<'code128' | 'qr'>(initialSymbol);
+  const [qrPayloadMode, setQrPayloadMode] = useState<QrPayloadMode>('warehouse_json');
   const [barcodeSource, setBarcodeSource] = useState<BarcodeValueSource>('sku');
   const [showCategoryUnit, setShowCategoryUnit] = useState(true);
   const [showSupplierLocation, setShowSupplierLocation] = useState(true);
+  const [showOnHandQty, setShowOnHandQty] = useState(false);
   const [showUnitCost, setShowUnitCost] = useState(false);
   const [showThresholds, setShowThresholds] = useState(false);
   const [showCutLines, setShowCutLines] = useState(true);
@@ -144,13 +155,14 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
 
   useEffect(() => {
     if (!open) return;
+    setLabelSymbol(initialSymbol);
     setUseFullCatalog(false);
     const nextCopies: Record<string, number> = {};
     for (const item of items) {
       nextCopies[item.id] = 1;
     }
     setCopiesById(nextCopies);
-  }, [open, items]);
+  }, [open, items, initialSymbol]);
 
   const handleToggleCatalogScope = (full: boolean) => {
     setUseFullCatalog(full);
@@ -178,31 +190,35 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
   };
 
   const resolveBarcodeValue = (item: InventoryItem): string => {
-    if (barcodeSource === 'barcode') {
-      return (item.barcode || '').trim() || item.sku;
-    }
-    if (barcodeSource === 'supplier_sku') {
-      const sup = extractSupplierInfo(item);
-      return (sup.supplierSku || '').trim() || item.sku;
-    }
-    return item.sku;
+    return resolveInventoryLabelCode(item, barcodeSource);
   };
 
   const expandedLabels = useMemo(() => {
-    const list: Array<{ key: string; item: InventoryItem; barcodeValue: string }> = [];
+    const list: Array<{
+      key: string;
+      item: InventoryItem;
+      barcodeValue: string;
+      qrValue: string;
+    }> = [];
     for (const item of sourcePool) {
       const copies = Math.max(0, Math.min(99, copiesById[item.id] ?? 0));
       const barcodeValue = resolveBarcodeValue(item);
+      const qrValue = buildInventoryQrPayload(item, {
+        mode: qrPayloadMode,
+        source: barcodeSource,
+        includeStockDetails: showOnHandQty || showThresholds,
+      });
       for (let i = 0; i < copies; i += 1) {
         list.push({
           key: `${item.id}::${i}`,
           item,
           barcodeValue,
+          qrValue,
         });
       }
     }
     return list;
-  }, [sourcePool, copiesById, barcodeSource]);
+  }, [sourcePool, copiesById, barcodeSource, qrPayloadMode, showOnHandQty, showThresholds]);
 
   const activeItemsCount = useMemo(
     () => sourcePool.filter((item) => (copiesById[item.id] ?? 0) > 0).length,
@@ -224,11 +240,16 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
 
   const handleExportHtml = () => {
     if (!sheetRef.current || expandedLabels.length === 0) return;
+    const isQr = labelSymbol === 'qr';
+    const docTitle = isQr
+      ? `Warehouse Inventory QR Labels (${expandedLabels.length})`
+      : `Inventory Barcode Labels (${expandedLabels.length})`;
+    const filePrefix = isQr ? 'inventory-qr-labels' : 'inventory-barcode-labels';
     const html = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Inventory Barcode Labels (${expandedLabels.length})</title>
+  <title>${docTitle}</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -256,7 +277,10 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
     }
     .label-biz { font-size: 9px; color: #475569; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 2px; }
     .label-name { font-size: 11px; font-weight: 700; line-height: 1.2; color: #000000; }
+    .label-sku { font-size: 10px; font-weight: 700; font-family: ui-monospace, monospace; color: #0f172a; margin-top: 2px; }
     .label-meta { font-size: 9px; color: #475569; margin-top: 2px; }
+    .label-qr-row { display: flex; align-items: center; gap: 8px; }
+    .label-qr-info { flex: 1; min-width: 0; }
     .label-barcode { margin: 5px 0 3px; width: 100%; }
     .label-barcode > div { display: flex; flex-direction: column; align-items: center; width: 100%; background: #ffffff; }
     .label-barcode svg { width: 100%; display: block; }
@@ -279,7 +303,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `inventory-barcode-labels-${new Date().toISOString().slice(0, 10)}.html`;
+    a.download = `${filePrefix}-${new Date().toISOString().slice(0, 10)}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -300,12 +324,23 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
         ? 'w-[320px]'
         : 'w-full';
 
+  const firstExpandedLabel = expandedLabels[0] ?? null;
+  const isCompactQrCell = presetId === 'sheet_4col' || presetId === 'thermal_50x30';
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Print Inventory Barcode Labels"
-      subtitle="Configure label dimensions, barcode field, and copy counts for physical shelf or item tagging"
+      title={
+        labelSymbol === 'qr'
+          ? 'Inventory QR Code Label Generator'
+          : 'Print Inventory Barcode Labels'
+      }
+      subtitle={
+        labelSymbol === 'qr'
+          ? 'Generate printable QR labels encoding SKU, product details, and warehouse location for fast shelf scanning'
+          : 'Configure label dimensions, barcode field, and copy counts for physical shelf or item tagging'
+      }
       maxWidth="xl"
       footer={
         <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -342,7 +377,9 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
               onClick={handlePrint}
             >
               <Printer className="w-3.5 h-3.5" />
-              Print Labels ({expandedLabels.length})
+              {labelSymbol === 'qr'
+                ? `Print QR Labels (${expandedLabels.length})`
+                : `Print Labels (${expandedLabels.length})`}
             </Button>
           </div>
         </div>
@@ -365,20 +402,38 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
             value={labelSymbol}
             onChange={(e) => setLabelSymbol(e.target.value as 'code128' | 'qr')}
             options={[
+              { value: 'qr', label: 'QR Code (Warehouse 2D)' },
               { value: 'code128', label: 'Code 128 Barcode (1D)' },
-              { value: 'qr', label: 'QR Code (2D Scannable)' },
             ]}
           />
-          <Select
-            label="Code Encodes"
-            value={barcodeSource}
-            onChange={(e) => setBarcodeSource(e.target.value as BarcodeValueSource)}
-            options={[
-              { value: 'sku', label: 'Product SKU' },
-              { value: 'barcode', label: 'Barcode / EAN (fallback to SKU)' },
-              { value: 'supplier_sku', label: 'Supplier SKU (fallback to SKU)' },
-            ]}
-          />
+          {labelSymbol === 'qr' ? (
+            <Select
+              label="QR Payload Content"
+              value={qrPayloadMode}
+              onChange={(e) => setQrPayloadMode(e.target.value as QrPayloadMode)}
+              options={[
+                {
+                  value: 'warehouse_json',
+                  label: 'Warehouse JSON (SKU + Product Details)',
+                },
+                {
+                  value: 'compact_sku',
+                  label: 'Compact SKU / Code String',
+                },
+              ]}
+            />
+          ) : (
+            <Select
+              label="Code Encodes"
+              value={barcodeSource}
+              onChange={(e) => setBarcodeSource(e.target.value as BarcodeValueSource)}
+              options={[
+                { value: 'sku', label: 'Product SKU' },
+                { value: 'barcode', label: 'Barcode / EAN (fallback to SKU)' },
+                { value: 'supplier_sku', label: 'Supplier SKU (fallback to SKU)' },
+              ]}
+            />
+          )}
         </div>
 
         {/* Display Options */}
@@ -403,6 +458,15 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
               className="h-3.5 w-3.5 rounded accent-[var(--pos-primary)] cursor-pointer"
             />
             <span>Supplier / Rack</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showOnHandQty}
+              onChange={(e) => setShowOnHandQty(e.target.checked)}
+              className="h-3.5 w-3.5 rounded accent-[var(--pos-primary)] cursor-pointer"
+            />
+            <span>On-Hand Stock</span>
           </label>
           <label className="inline-flex items-center gap-1.5 cursor-pointer">
             <input
@@ -443,6 +507,30 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
             <span>Cut Guide Borders</span>
           </label>
         </div>
+
+        {/* Live QR Encoded Payload Preview */}
+        {labelSymbol === 'qr' && firstExpandedLabel && (
+          <div
+            style={{ borderRadius: 'var(--pos-radius)' }}
+            className="px-3.5 py-2.5 border border-[var(--pos-border)] bg-[var(--pos-bg)] flex flex-col gap-1 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--pos-text)] flex items-center gap-1.5">
+                <QrCode className="w-3.5 h-3.5 text-[var(--pos-primary)]" />
+                Encoded QR Payload Preview ({firstExpandedLabel.item.sku})
+              </span>
+              <span className="text-[11px] text-[var(--pos-text-muted)]">
+                Compatible with warehouse &amp; receiving QR scanners
+              </span>
+            </div>
+            <code
+              data-testid="qr-payload-preview"
+              className="block text-[11px] font-mono text-[var(--pos-text-muted)] break-all bg-[var(--pos-surface)] px-2.5 py-1.5 rounded border border-[var(--pos-border)]"
+            >
+              {firstExpandedLabel.qrValue}
+            </code>
+          </div>
+        )}
 
         {/* Item Queue & Copy Counts */}
         <div
@@ -555,9 +643,9 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
         {/* Printable Label Sheet Preview */}
         {expandedLabels.length === 0 ? (
           <EmptyState
-            icon={<Barcode className="w-5 h-5" />}
+            icon={labelSymbol === 'qr' ? <QrCode className="w-5 h-5" /> : <Barcode className="w-5 h-5" />}
             title="No labels queued for printing"
-            description="Select at least one inventory item with 1 or more copies above to preview the printable barcode sheet."
+            description="Select at least one inventory item with 1 or more copies above to preview the printable label sheet."
             actionLabel="Queue 1 Copy Each"
             onAction={() => setAllCopies(1)}
           />
@@ -582,18 +670,35 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
                 className="mx-auto bg-white text-black p-4 shadow-sm max-w-[820px]"
               >
                 <div className={gridClassName}>
-                  {expandedLabels.map(({ key, item, barcodeValue }) => {
-                    const sup = extractSupplierInfo(item);
+                  {expandedLabels.map(({ key, item, barcodeValue, qrValue }) => {
+                    const details = formatInventoryLabelDetails(item);
                     const subParts: string[] = [];
                     if (showCategoryUnit) {
-                      subParts.push(`${item.category} · ${item.unit}`);
+                      subParts.push(`${details.category} · ${details.unit}`);
                     }
                     if (showSupplierLocation) {
-                      const locOrSup = [item.storageLocation, sup.name]
+                      const locOrSup = [details.storageLocation, details.supplierName]
                         .filter(Boolean)
                         .join(' · ');
                       if (locOrSup) subParts.push(locOrSup);
                     }
+
+                    const footerLeftParts: string[] = [];
+                    if (labelSymbol === 'code128' && barcodeSource !== 'sku') {
+                      footerLeftParts.push(`SKU ${details.sku}`);
+                    }
+                    if (showOnHandQty) {
+                      footerLeftParts.push(`Stock ${details.quantityOnHand} ${details.unit}`);
+                    }
+                    if (showThresholds) {
+                      footerLeftParts.push(
+                        `Min ${details.minimumThreshold} / Reorder ${details.reorderLevel}`,
+                      );
+                    }
+                    const footerRight = showUnitCost
+                      ? `${formatCurrency(details.unitCost, taxAndCurrency)}/${details.unit}`
+                      : '';
+                    const hasFooter = footerLeftParts.length > 0 || Boolean(footerRight);
 
                     return (
                       <div
@@ -605,64 +710,85 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
                             : 'border border-slate-200/70 print:border-transparent rounded-[3px]'
                         }`}
                       >
-                        <div>
-                          {showBusinessName && businessName && (
-                            <div className="label-biz text-[9px] font-semibold uppercase tracking-wider text-slate-600 truncate">
-                              {businessName}
-                            </div>
-                          )}
-                          <div
-                            className={`label-name font-bold text-black leading-tight line-clamp-2 ${
-                              presetId === 'sheet_4col' ? 'text-[10.5px]' : 'text-xs'
-                            }`}
-                          >
-                            {item.name}
-                          </div>
-                          {subParts.length > 0 && (
-                            <div className="label-meta text-[9.5px] text-slate-600 leading-tight mt-0.5 truncate">
-                              {subParts.join(' · ')}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="label-barcode my-1.5">
-                          {labelSymbol === 'qr' ? (
-                            <div className="flex flex-col items-center">
-                              <QrCodeSvg
-                                value={JSON.stringify({ sku: item.sku, barcode: barcodeValue })}
-                                size={presetId === 'sheet_4col' ? 44 : 56}
-                                margin={1}
-                                ariaLabel={`QR code for ${item.name}`}
-                              />
-                              <div className="mt-1 text-[10px] leading-none font-mono font-semibold tracking-[0.1em] text-black">
-                                {barcodeValue}
+                        {labelSymbol === 'qr' ? (
+                          <>
+                            {showBusinessName && businessName && (
+                              <div className="label-biz text-[9px] font-semibold uppercase tracking-wider text-slate-600 truncate mb-1">
+                                {businessName}
+                              </div>
+                            )}
+                            <div
+                              className={`label-qr-row flex ${
+                                isCompactQrCell
+                                  ? 'flex-col items-center text-center gap-1'
+                                  : 'flex-row items-center gap-2.5'
+                              }`}
+                            >
+                              <div className="shrink-0 flex flex-col items-center">
+                                <QrCodeSvg
+                                  value={qrValue}
+                                  size={isCompactQrCell ? 46 : 64}
+                                  margin={1}
+                                  ariaLabel={`QR code for ${details.name}`}
+                                />
+                              </div>
+                              <div className="label-qr-info min-w-0 flex-1">
+                                <div
+                                  className={`label-name font-bold text-black leading-tight line-clamp-2 ${
+                                    isCompactQrCell ? 'text-[10.5px]' : 'text-xs'
+                                  }`}
+                                >
+                                  {details.name}
+                                </div>
+                                <div className="label-sku text-[10px] font-mono font-bold text-slate-900 mt-0.5 truncate">
+                                  SKU: {details.sku}
+                                </div>
+                                {subParts.length > 0 && (
+                                  <div className="label-meta text-[9.5px] text-slate-600 leading-tight mt-0.5 line-clamp-2">
+                                    {subParts.join(' · ')}
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          ) : (
-                            <BarcodeSvg
-                              value={barcodeValue}
-                              height={preset.barcodeHeight}
-                              showText
-                            />
-                          )}
-                        </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              {showBusinessName && businessName && (
+                                <div className="label-biz text-[9px] font-semibold uppercase tracking-wider text-slate-600 truncate">
+                                  {businessName}
+                                </div>
+                              )}
+                              <div
+                                className={`label-name font-bold text-black leading-tight line-clamp-2 ${
+                                  presetId === 'sheet_4col' ? 'text-[10.5px]' : 'text-xs'
+                                }`}
+                              >
+                                {details.name}
+                              </div>
+                              {subParts.length > 0 && (
+                                <div className="label-meta text-[9.5px] text-slate-600 leading-tight mt-0.5 truncate">
+                                  {subParts.join(' · ')}
+                                </div>
+                              )}
+                            </div>
 
-                        {(showUnitCost || showThresholds || barcodeSource !== 'sku') && (
-                          <div className="label-footer flex items-center justify-between gap-1.5 pt-1 border-t border-slate-200 text-[9px] font-mono tabular-nums text-slate-800">
-                            <span className="truncate">
-                              {barcodeSource !== 'sku'
-                                ? `SKU ${item.sku}`
-                                : showThresholds
-                                  ? `Min ${item.minimumThreshold ?? 0} / Reorder ${item.reorderLevel}`
-                                  : ''}
-                            </span>
-                            <span className="shrink-0 font-semibold">
-                              {showUnitCost
-                                ? `${formatCurrency(item.unitCost, taxAndCurrency)}/${item.unit}`
-                                : showThresholds && barcodeSource !== 'sku'
-                                  ? `Min ${item.minimumThreshold ?? 0}`
-                                  : ''}
-                            </span>
+                            <div className="label-barcode my-1.5">
+                              <BarcodeSvg
+                                value={barcodeValue}
+                                height={preset.barcodeHeight}
+                                showText
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {hasFooter && (
+                          <div className="label-footer flex items-center justify-between gap-1.5 pt-1 mt-1 border-t border-slate-200 text-[9px] font-mono tabular-nums text-slate-800">
+                            <span className="truncate">{footerLeftParts.join(' · ')}</span>
+                            {footerRight && (
+                              <span className="shrink-0 font-semibold">{footerRight}</span>
+                            )}
                           </div>
                         )}
                       </div>

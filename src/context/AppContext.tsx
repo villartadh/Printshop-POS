@@ -57,6 +57,12 @@ import {
 } from '../shared/inventoryModel.ts';
 import { apiRequest, getDeviceDescriptor, setMemoryToken } from '../services/apiClient.ts';
 import {
+  createInventoryMonitorService,
+  evaluateCriticalSupplyThresholds,
+  type InventoryMonitorEvaluation,
+  type SupplyReorderAlertItem,
+} from '../services/inventoryMonitorService.ts';
+import {
   appendDiagnosticLog,
   enqueueOfflineMutation,
   getOfflineDbStatus,
@@ -68,6 +74,7 @@ import {
   updateOutboxMutation,
   type OfflineDbHealthSnapshot,
 } from '../services/offlineDb.ts';
+import { generateFreshMutationId } from '../shared/offlineSyncModel.ts';
 import { useOnlineStatus } from '../hooks/usePWAInstall.ts';
 
 export interface SyncCompletionEvent {
@@ -191,6 +198,15 @@ interface AppContextValue {
   lastSyncEvent: SyncCompletionEvent | null;
   dismissSyncEvent: () => void;
   refreshOfflineDbStatus: () => Promise<OfflineDbHealthSnapshot>;
+  updateOutboxMutationPayload: (
+    id: string,
+    payload: unknown,
+    options?: { regenerateMutationId?: boolean },
+  ) => Promise<void>;
+  retryOutboxMutation: (
+    id: string,
+    options?: { editedPayload?: unknown; regenerateMutationId?: boolean },
+  ) => Promise<void>;
   dismissOutboxMutation: (id: string) => Promise<void>;
   syncNow: (options?: { includeConflicts?: boolean }) => Promise<void>;
 
@@ -221,6 +237,9 @@ interface AppContextValue {
   dismissToast: (id: string) => void;
   belowMinimumItems: InventoryItem[];
   hasSimultaneousThresholdBreach: boolean;
+  supplyReorderAlerts: SupplyReorderAlertItem[];
+  supplyMonitorEvaluation: InventoryMonitorEvaluation;
+  runSupplyMonitorCheck: () => InventoryMonitorEvaluation;
   inventoryNotifications: InventoryAlertNotification[];
   acknowledgedAlertSignatures: string[];
   unreadNotificationCount: number;
@@ -429,6 +448,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [criticalAlertSmtpConfigured, setCriticalAlertSmtpConfigured] = useState(false);
   const [alertSettingsModalOpen, setAlertSettingsModalOpen] = useState(false);
   const prevBreachSignatureRef = useRef<string | null>(null);
+  const [supplyMonitorEvaluation, setSupplyMonitorEvaluation] = useState<InventoryMonitorEvaluation>(
+    () => evaluateCriticalSupplyThresholds([]),
+  );
+  const inventoryRef = useRef<InventoryItem[]>(inventory);
+  inventoryRef.current = inventory;
 
   const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -519,10 +543,87 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const dismissOutboxMutation = useCallback(
     async (id: string) => {
+      const currentQueue = await getOutboxMutations();
+      const target = currentQueue.find((m) => m.id === id);
       await removeOutboxMutation(id);
+      if (target?.type === 'CREATE_TRANSACTION') {
+        setTransactions((prev) =>
+          prev.filter(
+            (txn) =>
+              !(
+                txn.clientMutationId === target.clientMutationId &&
+                (txn.syncStatus === 'pending_sync' || txn.syncStatus === 'conflict')
+              ),
+          ),
+        );
+      }
       const remaining = await getOutboxMutations();
       setOutbox(remaining);
       if (!remaining.some((m) => m.status === 'conflict' || m.status === 'failed')) {
+        setSyncError(null);
+      }
+      if (target) {
+        void appendDiagnosticLog({
+          level: 'info',
+          category: 'sync',
+          message: `Discarded queued ${target.type} (${target.clientMutationId}) to retain server state.`,
+        });
+      }
+      await refreshOfflineDbStatus();
+    },
+    [refreshOfflineDbStatus],
+  );
+
+  const updateOutboxMutationPayload = useCallback(
+    async (
+      id: string,
+      payload: unknown,
+      options?: { regenerateMutationId?: boolean },
+    ) => {
+      const currentQueue = await getOutboxMutations();
+      const target = currentQueue.find((m) => m.id === id);
+      if (!target) return;
+
+      const nextClientMutationId = options?.regenerateMutationId
+        ? generateFreshMutationId(target.type === 'CREATE_TRANSACTION' ? 'txn' : 'mut')
+        : target.clientMutationId;
+
+      let normalizedPayload = payload;
+      if (
+        target.type === 'CREATE_TRANSACTION' &&
+        payload &&
+        typeof payload === 'object' &&
+        !Array.isArray(payload)
+      ) {
+        normalizedPayload = {
+          ...(payload as Transaction),
+          clientMutationId: nextClientMutationId,
+          syncStatus: 'pending_sync' as const,
+        };
+      }
+
+      await updateOutboxMutation({
+        ...target,
+        clientMutationId: nextClientMutationId,
+        payload: normalizedPayload,
+        status: 'pending',
+        errorMessage: undefined,
+      });
+
+      if (target.type === 'CREATE_TRANSACTION' && normalizedPayload && typeof normalizedPayload === 'object') {
+        const nextTxn = normalizedPayload as Transaction;
+        setTransactions((prev) =>
+          prev.map((txn) =>
+            txn.clientMutationId === target.clientMutationId || txn.id === nextTxn.id
+              ? { ...nextTxn, syncStatus: 'pending_sync' }
+              : txn,
+          ),
+        );
+      }
+
+      const updatedQueue = await getOutboxMutations();
+      setOutbox(updatedQueue);
+      if (!updatedQueue.some((m) => m.status === 'conflict' || m.status === 'failed')) {
         setSyncError(null);
       }
       await refreshOfflineDbStatus();
@@ -621,6 +722,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
 
         const appliedMutations: OfflineMutation[] = [];
+        const conflictedMutationErrors = new Map<string, string>();
         let conflictCount = 0;
         for (const item of res.results) {
           const mut = targetQueue.find((q) => q.clientMutationId === item.clientMutationId);
@@ -630,13 +732,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             appliedMutations.push(mut);
           } else {
             conflictCount += 1;
+            const errMsg = item.error || 'Sync conflict';
+            conflictedMutationErrors.set(mut.clientMutationId, errMsg);
             await updateOutboxMutation({
               ...mut,
               status: 'conflict',
               retryCount: mut.retryCount + 1,
-              errorMessage: item.error || 'Sync conflict',
+              errorMessage: errMsg,
+            });
+            void appendDiagnosticLog({
+              level: 'warn',
+              category: 'sync',
+              message: `Sync conflict on ${mut.type} (${mut.clientMutationId}): ${errMsg}`,
             });
           }
+        }
+        if (conflictedMutationErrors.size > 0) {
+          setTransactions((prev) =>
+            prev.map((txn) =>
+              conflictedMutationErrors.has(txn.clientMutationId)
+                ? { ...txn, syncStatus: 'conflict' }
+                : txn,
+            ),
+          );
         }
         const remaining = await getOutboxMutations();
         setOutbox(remaining);
@@ -673,6 +791,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     },
     [isOnline, notify, refreshBootstrap, refreshOfflineDbStatus, session],
+  );
+
+  const retryOutboxMutation = useCallback(
+    async (
+      id: string,
+      options?: { editedPayload?: unknown; regenerateMutationId?: boolean },
+    ) => {
+      const currentQueue = await getOutboxMutations();
+      const target = currentQueue.find((m) => m.id === id);
+      if (!target) return;
+
+      await updateOutboxMutationPayload(
+        id,
+        options?.editedPayload !== undefined ? options.editedPayload : target.payload,
+        { regenerateMutationId: options?.regenerateMutationId },
+      );
+
+      if (isOnline && session) {
+        await syncNow({ includeConflicts: false });
+      } else {
+        notify('Updated local queue item. Will sync when online.', 'info');
+      }
+    },
+    [isOnline, notify, session, syncNow, updateOutboxMutationPayload],
   );
 
   useEffect(() => {
@@ -1748,6 +1890,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearInterval(timer);
   }, [session, isOnline, refreshCriticalAlerts]);
 
+  const supplyMonitorControllerRef = useRef<ReturnType<typeof createInventoryMonitorService> | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const controller = createInventoryMonitorService({
+      getInventory: () => inventoryRef.current,
+      intervalMs: 30_000,
+      onEvaluate: (evaluation) => {
+        setSupplyMonitorEvaluation(evaluation);
+      },
+      onAlertTriggered: (newlyBreached) => {
+        const preview = newlyBreached
+          .slice(0, 2)
+          .map((item) => `${item.name} (${item.quantityOnHand}/${item.reorderThreshold} ${item.unit})`)
+          .join(', ');
+        const extra = newlyBreached.length > 2 ? ` +${newlyBreached.length - 2} more` : '';
+        const hasCritical = newlyBreached.some((item) => item.severity === 'critical');
+        notify(
+          `Reorder alert: ${preview}${extra} dropped below reorder threshold.`,
+          hasCritical ? 'error' : 'info',
+        );
+      },
+    });
+    supplyMonitorControllerRef.current = controller;
+    controller.start();
+    return () => {
+      controller.stop();
+      supplyMonitorControllerRef.current = null;
+    };
+  }, [notify]);
+
+  useEffect(() => {
+    if (supplyMonitorControllerRef.current) {
+      supplyMonitorControllerRef.current.checkNow();
+    } else {
+      setSupplyMonitorEvaluation(evaluateCriticalSupplyThresholds(inventory));
+    }
+  }, [inventory]);
+
+  const runSupplyMonitorCheck = useCallback((): InventoryMonitorEvaluation => {
+    if (supplyMonitorControllerRef.current) {
+      return supplyMonitorControllerRef.current.checkNow();
+    }
+    const evaluation = evaluateCriticalSupplyThresholds(inventoryRef.current);
+    setSupplyMonitorEvaluation(evaluation);
+    return evaluation;
+  }, []);
+
   const saveCriticalAlertConfig = useCallback(
     async (next: CriticalAlertScheduleConfig): Promise<CriticalAlertScheduleConfig> => {
       const res = await apiRequest<{
@@ -1864,6 +2055,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastSyncEvent,
     dismissSyncEvent,
     refreshOfflineDbStatus,
+    updateOutboxMutationPayload,
+    retryOutboxMutation,
     dismissOutboxMutation,
     syncNow,
     loadingData,
@@ -1890,6 +2083,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     dismissToast,
     belowMinimumItems: alertSnapshot.belowMinimumItems,
     hasSimultaneousThresholdBreach: alertSnapshot.hasSimultaneousBreach,
+    supplyReorderAlerts: supplyMonitorEvaluation.triggeredAlerts,
+    supplyMonitorEvaluation,
+    runSupplyMonitorCheck,
     inventoryNotifications: alertSnapshot.notifications,
     acknowledgedAlertSignatures,
     unreadNotificationCount,

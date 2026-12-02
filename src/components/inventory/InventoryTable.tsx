@@ -7,6 +7,7 @@ import {
   Edit2,
   History,
   Printer,
+  QrCode,
   Search,
   Trash2,
   X,
@@ -48,6 +49,7 @@ export interface InventoryTableProps {
   ) => Promise<void> | void;
   onBulkUpdate?: (payload: BulkInventoryUpdatePayload) => Promise<InventoryItem[] | void> | void;
   onPrintLabels?: (items: InventoryItem[]) => void;
+  onPrintQrLabels?: (items: InventoryItem[]) => void;
   onRowClick?: (item: InventoryItem) => void;
   sortKey?: InventorySortField;
   sortDir?: InventorySortDirection;
@@ -77,6 +79,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   onUpdateMinimumThreshold,
   onBulkUpdate,
   onPrintLabels,
+  onPrintQrLabels,
   onRowClick,
   sortKey = 'name',
   sortDir = 'asc',
@@ -703,6 +706,18 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                 History
               </Button>
             )}
+            {onPrintQrLabels && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onPrintQrLabels([item])}
+                title={`Generate printable QR label for ${item.name}`}
+                aria-label={`Print QR label for ${item.name}`}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                QR
+              </Button>
+            )}
             {canEdit && onDelete && (
               <Button
                 variant="ghost"
@@ -721,7 +736,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
       },
     ];
 
-    if (!canEdit && !onPrintLabels) {
+    if (!canEdit && !onPrintLabels && !onPrintQrLabels) {
       return baseColumns;
     }
 
@@ -770,6 +785,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
     onDelete,
     onEdit,
     onPrintLabels,
+    onPrintQrLabels,
     onSortChange,
     onUpdateMinimumThreshold,
     onViewMovements,
@@ -864,6 +880,19 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
 
               {toolbarExtras}
 
+              {onPrintQrLabels && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={displayedItems.length === 0}
+                  onClick={() => onPrintQrLabels(displayedItems)}
+                  title="Generate printable QR code labels with SKU and product details"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR Labels
+                </Button>
+              )}
               {onPrintLabels && (
                 <Button
                   type="button"
@@ -886,7 +915,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
         </div>
       )}
 
-      {(canEdit || onPrintLabels) && selectedIds.size > 0 && (
+      {(canEdit || onPrintLabels || onPrintQrLabels) && selectedIds.size > 0 && (
         <div
           role="region"
           aria-label="Bulk inventory actions"
@@ -909,6 +938,21 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                 >
                   Select all {displayedItems.length}
                 </button>
+              )}
+              {onPrintQrLabels && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    onPrintQrLabels(
+                      displayedItems.filter((item) => selectedIds.has(item.id)),
+                    )
+                  }
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  QR Labels ({selectedIds.size})
+                </Button>
               )}
               {onPrintLabels && (
                 <Button

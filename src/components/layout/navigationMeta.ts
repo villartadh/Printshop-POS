@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Package,
   Printer,
+  RefreshCw,
   Settings,
   ShoppingCart,
   Tag,
@@ -83,6 +84,12 @@ export const MODULE_META: Record<ModuleId, ModuleMeta> = {
     shortLabel: 'Devices',
     description: 'Receipt printers, USB/Serial pairing, and logs',
     icon: Printer,
+  },
+  'sync-manager': {
+    label: 'Offline Sync Manager',
+    shortLabel: 'Sync',
+    description: 'Pending offline queue, IndexedDB monitor, and conflict resolution',
+    icon: RefreshCw,
   },
   settings: {
     label: 'Settings',

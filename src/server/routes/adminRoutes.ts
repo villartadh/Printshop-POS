@@ -12,6 +12,7 @@ import {
   acknowledgeAllCriticalAlertEvents,
   acknowledgeCriticalAlertEvent,
   evaluateAndDispatchCriticalAlerts,
+  evaluateBackgroundReorderThresholdMonitor,
   getCriticalAlertConfig,
   isSmtpConfigured,
   listCriticalAlertEvents,
@@ -206,6 +207,11 @@ adminRouter.get('/alerts/critical-events', requireAuth, (req, res) => {
     smtpConfigured: isSmtpConfigured(),
     serverTime: new Date().toISOString(),
   });
+});
+
+adminRouter.get('/alerts/reorder-monitor', requireAuth, (_req, res) => {
+  const evaluation = evaluateBackgroundReorderThresholdMonitor();
+  res.json(evaluation);
 });
 
 adminRouter.post(

@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Award,
   Calculator,
   Eye,
   FileText,
@@ -17,8 +19,10 @@ import {
   Star,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { evaluateCriticalSupplyThresholds } from '../../services/inventoryMonitorService.ts';
 import {
   matchCustomerFromQrScan,
   matchServiceFromScan,
@@ -41,6 +45,7 @@ import type {
   ServiceConfigSelection,
   Transaction,
 } from '../../shared/types.ts';
+import { summarizeCustomerRewards } from '../../shared/customerRewards.ts';
 import { Button, Input, QuantityStepper, Select } from '../../components/ui/Primitives.tsx';
 import { BottomSheet, EmptyState } from '../../components/ui/Overlays.tsx';
 import { ServiceIcon } from '../../components/ui/ServiceIcon.tsx';
@@ -69,6 +74,8 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     deleteHeldOrder,
     createCustomer,
     hasPermission,
+    supplyReorderAlerts,
+    openReorderRequestModal,
     notify,
   } = useApp();
 
@@ -102,6 +109,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
   const [recallModalOpen, setRecallModalOpen] = useState(false);
   const [calculatorOpen, setCalculatorOpen] = useState(false);
+  const [supplyAlertDismissed, setSupplyAlertDismissed] = useState(false);
   const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerMode, setScannerMode] = useState<'barcode' | 'loyalty'>('barcode');
@@ -119,6 +127,14 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
   const [newCustPhone, setNewCustPhone] = useState('');
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) || null;
+  const selectedCustomerRewards = useMemo(
+    () => summarizeCustomerRewards(selectedCustomer, transactions),
+    [selectedCustomer, transactions],
+  );
+  const activeSupplyAlerts = useMemo(
+    () => supplyReorderAlerts ?? evaluateCriticalSupplyThresholds(inventory).triggeredAlerts,
+    [supplyReorderAlerts, inventory],
+  );
   const heldOrders = useMemo(
     () => transactions.filter((t) => t.type === 'held'),
     [transactions],
@@ -870,12 +886,28 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                   </div>
                 )
               )}
-              {selectedCustomer && orderTotals.totalAmount > 0 && (
-                <div className="flex justify-between text-[11px] text-[var(--pos-text-muted)]">
-                  <span>Loyalty points ({selectedCustomer.name})</span>
-                  <span className="font-mono-num font-semibold text-[var(--pos-primary)]">
-                    +{calculateLoyaltyPoints(orderTotals.totalAmount, { transactionType: 'sale', hasCustomer: true })} pts
-                  </span>
+              {selectedCustomer && (
+                <div className="pt-1 border-t border-[var(--pos-border)]/70 space-y-0.5 text-[11px]">
+                  <div className="flex justify-between text-[var(--pos-text-muted)]">
+                    <span className="inline-flex items-center gap-1">
+                      <Award className="w-3 h-3 text-[var(--pos-primary)]" />
+                      <span>Rewards Balance ({selectedCustomer.name})</span>
+                    </span>
+                    <span className="font-mono-num font-semibold text-[var(--pos-text)]">
+                      {selectedCustomer.loyaltyPoints.toLocaleString()} pts
+                      {selectedCustomerRewards && selectedCustomerRewards.totalPurchasesCount > 0
+                        ? ` · ${selectedCustomerRewards.totalPurchasesCount} orders`
+                        : ''}
+                    </span>
+                  </div>
+                  {orderTotals.totalAmount > 0 && (
+                    <div className="flex justify-between text-[var(--pos-text-muted)]">
+                      <span>Loyalty points ({selectedCustomer.name})</span>
+                      <span className="font-mono-num font-semibold text-[var(--pos-primary)]">
+                        +{calculateLoyaltyPoints(orderTotals.totalAmount, { transactionType: 'sale', hasCustomer: true })} pts
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -958,6 +990,47 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     <div className="flex flex-col lg:flex-row gap-4 h-full min-h-0">
       {/* Left / Main Catalog Pane */}
       <div className="flex-1 min-w-0 flex flex-col gap-3">
+        {!supplyAlertDismissed && activeSupplyAlerts.length > 0 && (
+          <div
+            data-testid="pos-supply-reorder-alert"
+            style={{ borderRadius: 'var(--pos-radius)' }}
+            className="px-3 py-2 border border-[#D97706]/35 bg-[#D97706]/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+              <span className="text-[var(--pos-text)] truncate">
+                <strong>{activeSupplyAlerts.length}</strong> supply item
+                {activeSupplyAlerts.length === 1 ? '' : 's'} below reorder threshold:{' '}
+                <span className="font-mono-num text-[var(--pos-text-muted)]">
+                  {activeSupplyAlerts
+                    .slice(0, 2)
+                    .map((a) => `${a.name} (${a.quantityOnHand}/${a.reorderThreshold} ${a.unit})`)
+                    .join(' · ')}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {openReorderRequestModal && (
+                <button
+                  type="button"
+                  onClick={() => openReorderRequestModal('all_low_stock')}
+                  className="font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Reorder List
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSupplyAlertDismissed(true)}
+                aria-label="Dismiss supply alert"
+                className="p-0.5 rounded text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Search & Shortcut Toolbar */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[200px]">
@@ -1268,6 +1341,8 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
         regionalTaxRates={taxCurr.regionalTaxRates}
         selectedTaxRegionId={selectedTaxRegionId}
         onChangeTaxRegion={setSelectedTaxRegionId}
+        customer={selectedCustomer}
+        customerTransactions={transactions}
         customerName={selectedCustomer?.name || 'Walk-in Customer'}
         hasLinkedCustomer={Boolean(selectedCustomer)}
         customerAvailablePoints={selectedCustomer?.loyaltyPoints ?? 0}

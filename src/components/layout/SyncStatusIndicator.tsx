@@ -448,16 +448,28 @@ export const SyncStatusIndicator: React.FC = () => {
                 Check DB
               </Button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                setActiveModule('settings');
-              }}
-              className="text-xs font-medium text-[var(--pos-primary)] hover:underline cursor-pointer"
-            >
-              Sync Settings →
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setActiveModule('sync-manager');
+                }}
+                className="text-xs font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer"
+              >
+                Sync Manager
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  setActiveModule('settings');
+                }}
+                className="text-xs font-medium text-[var(--pos-text-muted)] hover:text-[var(--pos-text)] hover:underline cursor-pointer"
+              >
+                Sync Settings →
+              </button>
+            </div>
           </div>
         </div>
       )}

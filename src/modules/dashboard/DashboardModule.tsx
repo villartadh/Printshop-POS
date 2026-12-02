@@ -7,9 +7,11 @@ import {
   ClipboardList,
   Eye,
   EyeOff,
+  RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
+import { evaluateCriticalSupplyThresholds } from '../../services/inventoryMonitorService.ts';
 import { computeDashboardMetrics } from '../../shared/financeModel.ts';
 import { computePredictiveReorderForecasts } from '../../shared/predictiveReorderEngine.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
@@ -39,6 +41,9 @@ export const DashboardModule: React.FC = () => {
     hasPermission,
     belowMinimumItems,
     hasSimultaneousThresholdBreach,
+    supplyReorderAlerts,
+    supplyMonitorEvaluation,
+    runSupplyMonitorCheck,
     openReorderRequestModal,
   } = useApp();
 
@@ -93,6 +98,13 @@ export const DashboardModule: React.FC = () => {
     () => new Map(predictiveForecasts.map((f) => [f.inventoryItemId, f])),
     [predictiveForecasts],
   );
+
+  const fallbackMonitorEval = useMemo(
+    () => evaluateCriticalSupplyThresholds(inventory),
+    [inventory],
+  );
+  const effectiveMonitorEval = supplyMonitorEvaluation ?? fallbackMonitorEval;
+  const activeSupplyAlerts = supplyReorderAlerts ?? fallbackMonitorEval.triggeredAlerts;
 
   const toggleWidget = async (id: string) => {
     const nextWidgets = settings.dashboardWidgets.map((w) =>
@@ -165,43 +177,120 @@ export const DashboardModule: React.FC = () => {
         </div>
       </div>
 
-      {/* Simultaneous Minimum Threshold Alert Banner */}
-      {hasSimultaneousThresholdBreach && (
-        <div
+      {/* Background Inventory Monitor Visual Alert Panel */}
+      {(activeSupplyAlerts.length > 0 || hasSimultaneousThresholdBreach) && (
+        <section
           role="alert"
+          data-testid="dashboard-supply-reorder-alerts"
           style={{ borderRadius: 'var(--pos-radius)' }}
-          className="px-4 py-3 border border-[var(--pos-error)]/30 bg-[var(--pos-error)]/[0.07] flex flex-wrap items-center justify-between gap-3"
+          className={`p-4 border space-y-3 ${
+            effectiveMonitorEval.criticalCount > 0 || hasSimultaneousThresholdBreach
+              ? 'border-[var(--pos-error)]/35 bg-[var(--pos-error)]/[0.06]'
+              : 'border-[#D97706]/35 bg-[#D97706]/[0.06]'
+          }`}
         >
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[var(--pos-error)] shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[var(--pos-error)]">
-                {belowMinimumItems.length} Inventory Items Simultaneously Below Minimum Threshold
-              </div>
-              <div className="text-xs text-[var(--pos-text-muted)] mt-0.5">
-                {belowMinimumItems
-                  .map((item) => `${item.name} (${item.quantityOnHand}/${item.minimumThreshold} ${item.unit})`)
-                  .join(' · ')}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  effectiveMonitorEval.criticalCount > 0 || hasSimultaneousThresholdBreach
+                    ? 'text-[var(--pos-error)]'
+                    : 'text-[#D97706]'
+                }`}
+              />
+              <div className="min-w-0">
+                <div
+                  className={`text-xs font-semibold ${
+                    effectiveMonitorEval.criticalCount > 0 || hasSimultaneousThresholdBreach
+                      ? 'text-[var(--pos-error)]'
+                      : 'text-[#B45309] dark:text-[#FBBF24]'
+                  }`}
+                >
+                  {hasSimultaneousThresholdBreach
+                    ? `${belowMinimumItems.length} Critical Supplies Below Minimum · ${activeSupplyAlerts.length} Below Reorder Threshold`
+                    : `${activeSupplyAlerts.length} Printing ${
+                        activeSupplyAlerts.length === 1 ? 'Supply' : 'Supplies'
+                      } Below Reorder Threshold`}
+                </div>
+                <div className="text-[11px] text-[var(--pos-text-muted)] font-mono-num mt-0.5">
+                  Monitored {effectiveMonitorEval.monitoredSupplyCount} supplies · Last check{' '}
+                  {new Date(effectiveMonitorEval.checkedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {runSupplyMonitorCheck && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => runSupplyMonitorCheck()}
+                  title="Run inventory threshold check now"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Check Now
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setActiveModule('inventory')}
+              >
+                Inspect Stock
+              </Button>
+              <Button
+                size="sm"
+                onClick={() =>
+                  openReorderRequestModal(
+                    belowMinimumItems.length > 0 ? 'below_minimum' : 'all_low_stock',
+                  )
+                }
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Generate Reorder List
+              </Button>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setActiveModule('inventory')}
-            >
-              Inspect Stock
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => openReorderRequestModal('below_minimum')}
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              Generate Reorder List
-            </Button>
+
+          <div className="divide-y divide-[var(--pos-border)] border-t border-[var(--pos-border)] pt-2">
+            {activeSupplyAlerts.slice(0, 5).map((alert) => (
+              <div
+                key={alert.inventoryItemId}
+                className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-[var(--pos-text)]">{alert.name}</span>
+                  <span className="text-[var(--pos-text-muted)] font-mono-num">
+                    {' '}
+                    · {alert.sku} · {alert.category}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0 font-mono-num">
+                  <span className="text-[var(--pos-text-muted)]">
+                    Stock{' '}
+                    <strong className="text-[var(--pos-text)]">
+                      {alert.quantityOnHand}
+                    </strong>{' '}
+                    / Reorder {alert.reorderThreshold} {alert.unit}
+                  </span>
+                  <StatusIndicator
+                    tone={alert.severity === 'critical' ? 'error' : 'warning'}
+                    label={
+                      alert.isOutOfStock
+                        ? 'Out of stock'
+                        : alert.isBelowMinimum
+                          ? 'Critical'
+                          : 'Below reorder'
+                    }
+                  />
+                </div>
+              </div>
+            ))}
           </div>
-        </div>
+        </section>
       )}
 
       {/* Render Widgets in Configured Order */}

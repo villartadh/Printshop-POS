@@ -16,7 +16,7 @@ interface DesktopSidebarProps {
 const DAILY_GROUP = new Set<ModuleId>(['pos', 'jobs', 'customers', 'shifts']);
 const CATALOG_GROUP = new Set<ModuleId>(['services', 'inventory', 'suppliers']);
 const BUSINESS_GROUP = new Set<ModuleId>(['dashboard', 'finance', 'settings']);
-const SYSTEM_GROUP = new Set<ModuleId>(['devices', 'api-docs']);
+const SYSTEM_GROUP = new Set<ModuleId>(['devices', 'sync-manager', 'api-docs']);
 
 export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   layoutTier,

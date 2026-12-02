@@ -36,6 +36,8 @@ import { Button, Card, Input, Select, StatusIndicator } from '../../components/u
 import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
 
+import { OfflineSyncManager } from '../sync/OfflineSyncManager.tsx';
+
 const MODULE_LABELS: Record<ModuleId, string> = {
   dashboard: 'Dashboard',
   pos: 'POS Terminal',
@@ -47,6 +49,7 @@ const MODULE_LABELS: Record<ModuleId, string> = {
   finance: 'Expenses & Reports',
   shifts: 'Cashier Shifts',
   devices: 'Devices & Logs',
+  'sync-manager': 'Offline Sync Manager',
   settings: 'Settings',
   'api-docs': 'API Docs',
 };
@@ -71,6 +74,7 @@ export const SettingsModule: React.FC = () => {
     seedDemo,
     clearDemo,
     refreshBootstrap,
+    setActiveModule,
     notify,
   } = useApp();
 
@@ -1430,72 +1434,94 @@ export const SettingsModule: React.FC = () => {
       )}
 
       {tab === 'sync_data' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <Card className="space-y-3">
-            <h2 className="text-sm font-semibold">Offline Queue & Synchronization</h2>
-            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-[var(--pos-border)] space-y-1.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[var(--pos-text-muted)]">Connectivity</span>
-                <StatusIndicator
-                  tone={isOnline ? 'success' : 'warning'}
-                  label={isOnline ? 'Online' : 'Offline Mode'}
-                />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <Card className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">Offline Queue & Synchronization</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('sync-manager')}
+                  className="text-xs font-medium text-[var(--pos-primary)] hover:underline cursor-pointer"
+                >
+                  Open Full Sync Manager →
+                </button>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--pos-text-muted)]">Pending Offline Mutations</span>
-                <span className="font-mono-num font-bold">{outbox.length}</span>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/50 border border-[var(--pos-border)] space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-[var(--pos-text-muted)]">Connectivity</span>
+                  <StatusIndicator
+                    tone={isOnline ? 'success' : 'warning'}
+                    label={isOnline ? 'Online' : 'Offline Mode'}
+                  />
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--pos-text-muted)]">Pending Offline Mutations</span>
+                  <span className="font-mono-num font-bold">{outbox.length}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--pos-text-muted)]">Last Synced</span>
+                  <span className="font-mono-num">
+                    {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Not yet synced'}
+                  </span>
+                </div>
               </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--pos-text-muted)]">Last Synced</span>
-                <span className="font-mono-num">
-                  {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Not yet synced'}
-                </span>
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              loading={isSyncing}
-              disabled={!isOnline}
-              onClick={() => void syncNow()}
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Synchronize Now
-            </Button>
-          </Card>
-
-          <Card className="space-y-3">
-            <h2 className="text-sm font-semibold">Demonstration Data & Database Backup</h2>
-            <p className="text-xs text-[var(--pos-text-muted)]">
-              Sample services, customers, and starter transactions are isolated as demonstration records and can be cleared anytime before production use.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {canConfigure && (
-                <>
-                  <Button variant="outline" size="sm" onClick={() => void seedDemo()}>
-                    Load Sample Demo Data
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={async () => {
-                      await clearDemo();
-                      await refreshBootstrap();
-                    }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Clear Demo Data
-                  </Button>
-                </>
-              )}
-              {canManageUsers && (
-                <Button variant="secondary" size="sm" onClick={() => void handleExportBackup()}>
-                  <Download className="w-3.5 h-3.5" />
-                  Export Full Backup JSON
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  loading={isSyncing}
+                  disabled={!isOnline}
+                  onClick={() => void syncNow()}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Synchronize Now
                 </Button>
-              )}
-            </div>
-          </Card>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setActiveModule('sync-manager')}
+                >
+                  Manage Queue &amp; Conflicts
+                </Button>
+              </div>
+            </Card>
+
+            <Card className="space-y-3">
+              <h2 className="text-sm font-semibold">Demonstration Data & Database Backup</h2>
+              <p className="text-xs text-[var(--pos-text-muted)]">
+                Sample services, customers, and starter transactions are isolated as demonstration records and can be cleared anytime before production use.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {canConfigure && (
+                  <>
+                    <Button variant="outline" size="sm" onClick={() => void seedDemo()}>
+                      Load Sample Demo Data
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={async () => {
+                        await clearDemo();
+                        await refreshBootstrap();
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Clear Demo Data
+                    </Button>
+                  </>
+                )}
+                {canManageUsers && (
+                  <Button variant="secondary" size="sm" onClick={() => void handleExportBackup()}>
+                    <Download className="w-3.5 h-3.5" />
+                    Export Full Backup JSON
+                  </Button>
+                )}
+              </div>
+            </Card>
+          </div>
+
+          <OfflineSyncManager embedded />
         </div>
       )}
 
