@@ -5,6 +5,7 @@
   color-scheme: light;
   --pos-primary: #0D9488;
   --pos-primary-hover: #0F766E;
+  --pos-accent-text: #0D9488;
   --pos-nav-bg: #0B3445;
   --pos-bg: #F8FAFC;
   --pos-surface: #FFFFFF;
@@ -28,6 +29,7 @@
   --pos-text: #F1F5F9;
   --pos-text-muted: #94A3B8;
   --pos-border: #1E2D3D;
+  --pos-accent-text: #2DD4BF;
   --pos-info: #60A5FA;
 }
 

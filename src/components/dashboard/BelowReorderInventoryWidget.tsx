@@ -176,7 +176,7 @@ export const BelowReorderInventoryWidget: React.FC<BelowReorderInventoryWidgetPr
               <button
                 type="button"
                 onClick={onInspectStock}
-                className="font-medium text-[var(--pos-primary)] hover:underline cursor-pointer"
+                className="font-medium text-[var(--pos-accent-text)] hover:underline cursor-pointer"
               >
                 View all in Inventory
               </button>

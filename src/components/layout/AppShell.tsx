@@ -211,7 +211,7 @@ export const AppShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void syncNow({ includeConflicts: true })}
-                  className="text-xs font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
+                  className="text-xs font-semibold text-[var(--pos-accent-text)] hover:underline cursor-pointer shrink-0"
                 >
                   Sync Now
                 </button>
@@ -220,7 +220,7 @@ export const AppShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveModule('sync-manager')}
-                  className="text-xs font-semibold text-[var(--pos-text)] hover:text-[var(--pos-primary)] hover:underline cursor-pointer shrink-0"
+                  className="text-xs font-semibold text-[var(--pos-text)] hover:text-[var(--pos-accent-text)] hover:underline cursor-pointer shrink-0"
                 >
                   {outbox.some((m) => m.status === 'conflict' || m.status === 'failed')
                     ? 'Resolve Conflicts →'

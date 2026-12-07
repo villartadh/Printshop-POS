@@ -302,3 +302,42 @@ export function resolvePaletteForMode(
     navBackground: tokens.navBackground || DEFAULT_DARK_PALETTE.navBackground,
   };
 }
+
+function hexLuminance(hex: string): number {
+  const normalized = sanitizeHexColor(hex, '#000000');
+  const num = Number.parseInt(normalized.slice(1), 16);
+  const channels = [(num >> 16) & 255, (num >> 8) & 255, num & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function hexContrastRatio(hexA: string, hexB: string): number {
+  const lumA = hexLuminance(hexA);
+  const lumB = hexLuminance(hexB);
+  const lighter = Math.max(lumA, lumB);
+  const darker = Math.min(lumA, lumB);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * Ensures accent text/links displayed directly on dark surfaces stay bright and
+ * readable (>= 4.5:1 contrast), even when primary button fills are intentionally dark.
+ */
+export function resolveReadableAccentText(
+  palette: ThemePaletteColors,
+  isDarkMode: boolean,
+): string {
+  if (!isDarkMode) {
+    return palette.primary;
+  }
+  if (hexContrastRatio(palette.primary, palette.surface) >= 4.5) {
+    return palette.primary;
+  }
+  if (hexContrastRatio(palette.info, palette.surface) >= 4.5) {
+    return palette.info;
+  }
+  return '#5EEAD4';
+}
+

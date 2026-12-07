@@ -49,7 +49,11 @@ import type {
 import { summarizeCustomerRewards } from '../../shared/customerRewards.ts';
 import { Button, Input, QuantityStepper, Select } from '../../components/ui/Primitives.tsx';
 import { BottomSheet, EmptyState } from '../../components/ui/Overlays.tsx';
-import { ServiceIcon } from '../../components/ui/ServiceIcon.tsx';
+import {
+  getCategoryVisualTheme,
+  getServiceVisualTheme,
+  ServiceIcon,
+} from '../../components/ui/ServiceIcon.tsx';
 import { ServiceConfigurator } from './ServiceConfigurator.tsx';
 import { CheckoutModal, type CheckoutLoyaltyRedemption } from './CheckoutModal.tsx';
 import { PosQuickModals } from '../../components/pos/PosQuickModals.tsx';
@@ -1085,7 +1089,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                 <button
                   type="button"
                   onClick={() => openReorderRequestModal('all_low_stock')}
-                  className="font-semibold text-[var(--pos-primary)] hover:underline cursor-pointer whitespace-nowrap"
+                  className="font-semibold text-[var(--pos-accent-text)] hover:underline cursor-pointer whitespace-nowrap"
                 >
                   Reorder List
                 </button>
@@ -1172,7 +1176,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
               onClick={() => setViewMode('grid')}
               className={`p-1.5 rounded-md cursor-pointer ${
                 viewMode === 'grid'
-                  ? 'bg-slate-100 dark:bg-slate-800 text-[var(--pos-text)]'
+                  ? 'bg-slate-100 dark:bg-white/10 text-[var(--pos-text)]'
                   : 'text-[var(--pos-text-muted)]'
               }`}
               aria-label="Grid view"
@@ -1184,7 +1188,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
               onClick={() => setViewMode('list')}
               className={`p-1.5 rounded-md cursor-pointer ${
                 viewMode === 'list'
-                  ? 'bg-slate-100 dark:bg-slate-800 text-[var(--pos-text)]'
+                  ? 'bg-slate-100 dark:bg-white/10 text-[var(--pos-text)]'
                   : 'text-[var(--pos-text-muted)]'
               }`}
               aria-label="List view"
@@ -1211,41 +1215,56 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
             <button
               type="button"
               onClick={() => setSelectedCategoryId('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                 selectedCategoryId === 'all'
-                  ? 'bg-[var(--pos-primary)] text-white'
+                  ? 'bg-[var(--pos-primary)] text-white shadow-xs'
                   : 'bg-[var(--pos-surface)] border border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
               }`}
             >
-              All
+              <span>All</span>
             </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategoryId(cat.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                  selectedCategoryId === cat.id
-                    ? 'bg-[var(--pos-primary)] text-white'
-                    : 'bg-[var(--pos-surface)] border border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
-                }`}
-              >
-                {cat.name}
-              </button>
-            ))}
+            {categories.map((cat) => {
+              const catVisual = getCategoryVisualTheme(cat.name, cat.id);
+              const isSelected = selectedCategoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryId(cat.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                    isSelected
+                      ? 'bg-[var(--pos-primary)] text-white shadow-xs'
+                      : 'bg-[var(--pos-surface)] border border-[var(--pos-border)] text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      isSelected ? 'bg-white' : catVisual.theme.dotClass
+                    }`}
+                  />
+                  <ServiceIcon
+                    name={catVisual.iconName}
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isSelected ? 'text-white' : 'text-[var(--pos-text-muted)]'
+                    }`}
+                  />
+                  <span>{cat.name}</span>
+                </button>
+              );
+            })}
           </div>
 
           {settings.posLayout.showQuickItemsBar && (
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg shrink-0">
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-white/10 rounded-lg shrink-0">
               {(['all', 'favorites', 'recent'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setQuickFilter(tab)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize cursor-pointer ${
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md capitalize cursor-pointer transition-colors ${
                     quickFilter === tab
                       ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
-                      : 'text-[var(--pos-text-muted)]'
+                      : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
                   }`}
                 >
                   {tab}
@@ -1269,18 +1288,33 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
               {visibleServices.map((srv) => {
                 const catName =
                   categories.find((c) => c.id === srv.categoryId)?.name || 'Service';
+                const visual = getServiceVisualTheme({
+                  iconName: srv.iconName,
+                  categoryName: catName,
+                  categoryId: srv.categoryId,
+                });
                 return (
                   <button
                     key={srv.id}
                     type="button"
                     onClick={() => handleQuickAddService(srv)}
                     style={{ borderRadius: 'var(--pos-radius)' }}
-                    className="group text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 hover:border-[var(--pos-primary)] dark:hover:border-[var(--pos-primary)] p-3 transition-colors flex flex-col justify-between gap-2.5 cursor-pointer"
+                    data-service-theme={visual.id}
+                    className={`group text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 ${visual.hoverBorderClass} p-3 transition-all hover:shadow-sm active:scale-[0.98] flex flex-col justify-between gap-2.5 cursor-pointer`}
                   >
-                    <div className="w-full h-14 rounded-lg bg-[var(--pos-primary)]/10 dark:bg-[var(--pos-primary)]/12 text-[var(--pos-primary)] flex items-center justify-center relative">
-                      <ServiceIcon name={srv.iconName} className="w-6 h-6" />
+                    <div
+                      className={`w-full h-16 rounded-lg ${visual.headerBgClass} flex items-center justify-center relative`}
+                    >
+                      <span
+                        className={`h-11 w-11 rounded-xl border ${visual.badgeBgClass} ${visual.badgeBorderClass} ${visual.badgeTextClass} flex items-center justify-center shadow-2xs transition-transform duration-150 group-hover:scale-105`}
+                      >
+                        <ServiceIcon name={srv.iconName} className="w-6 h-6" />
+                      </span>
                       {srv.isFavorite && (
-                        <Star className="w-3.5 h-3.5 absolute top-2 right-2 fill-current opacity-70" />
+                        <Star
+                          aria-label="Favorite service"
+                          className="w-3.5 h-3.5 absolute top-2 right-2 text-amber-500 fill-amber-400"
+                        />
                       )}
                     </div>
                     <div className="min-w-0 w-full">
@@ -1288,18 +1322,21 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                         {srv.name}
                       </div>
                       {settings.posLayout.showCategoryOnCard && (
-                        <div className="text-[11px] text-[var(--pos-text-muted)] dark:text-slate-600 truncate mt-0.5">
-                          {catName} · {srv.sku}
+                        <div className="flex items-center gap-1.5 text-[11px] text-[var(--pos-text-muted)] dark:text-slate-600 truncate mt-0.5">
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${visual.dotClass}`} />
+                          <span className="truncate">
+                            {catName} · {srv.sku}
+                          </span>
                         </div>
                       )}
                     </div>
                     {settings.posLayout.showPriceOnCard && (
                       <div className="flex items-center justify-between w-full pt-0.5">
-                        <span className="text-xs font-mono-num font-semibold text-[var(--pos-primary)]">
+                        <span className="text-xs font-mono-num font-bold text-slate-900 dark:text-slate-900">
                           {formatCurrency(srv.basePrice, taxCurr)}
                           {settings.posLayout.showUnitOnCard ? `/${srv.unitLabel}` : ''}
                         </span>
-                        <span className="h-6 w-6 rounded-full border border-[var(--pos-primary)]/40 text-[var(--pos-primary)] flex items-center justify-center group-hover:bg-[var(--pos-primary)] group-hover:text-white transition-colors">
+                        <span className="h-6 w-6 rounded-full border border-[var(--pos-primary)]/45 bg-[var(--pos-primary)]/10 text-[var(--pos-primary)] flex items-center justify-center group-hover:bg-[var(--pos-primary)] group-hover:text-white transition-colors">
                           <Plus className="w-3.5 h-3.5" />
                         </span>
                       </div>
@@ -1310,35 +1347,56 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
             </div>
           ) : (
             <div className="space-y-2">
-              {visibleServices.map((srv) => (
-                <button
-                  key={srv.id}
-                  type="button"
-                  onClick={() => handleQuickAddService(srv)}
-                  style={{ borderRadius: 'var(--pos-radius)' }}
-                  className="w-full text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 hover:border-[var(--pos-primary)] dark:hover:border-[var(--pos-primary)] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-9 w-9 rounded-lg bg-[var(--pos-primary)]/10 dark:bg-[var(--pos-primary)]/12 text-[var(--pos-primary)] flex items-center justify-center shrink-0">
-                      <ServiceIcon name={srv.iconName} className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[var(--pos-text)] dark:text-slate-900 truncate">
-                        {srv.name}
+              {visibleServices.map((srv) => {
+                const catName =
+                  categories.find((c) => c.id === srv.categoryId)?.name || 'Service';
+                const visual = getServiceVisualTheme({
+                  iconName: srv.iconName,
+                  categoryName: catName,
+                  categoryId: srv.categoryId,
+                });
+                return (
+                  <button
+                    key={srv.id}
+                    type="button"
+                    onClick={() => handleQuickAddService(srv)}
+                    style={{ borderRadius: 'var(--pos-radius)' }}
+                    data-service-theme={visual.id}
+                    className={`group w-full text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 ${visual.hoverBorderClass} px-3.5 py-2.5 flex items-center justify-between gap-3 transition-all hover:shadow-sm cursor-pointer`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`h-10 w-10 rounded-xl border ${visual.badgeBgClass} ${visual.badgeBorderClass} ${visual.badgeTextClass} flex items-center justify-center shrink-0`}
+                      >
+                        <ServiceIcon name={srv.iconName} className="w-5 h-5" />
                       </div>
-                      <div className="text-xs text-[var(--pos-text-muted)] dark:text-slate-600 truncate">
-                        {srv.sku} · {srv.description || srv.pricingMethod.replace(/_/g, ' ')}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[var(--pos-text)] dark:text-slate-900 truncate flex items-center gap-1.5">
+                          <span className="truncate">{srv.name}</span>
+                          {srv.isFavorite && (
+                            <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs text-[var(--pos-text-muted)] dark:text-slate-600 truncate">
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${visual.dotClass}`} />
+                          <span className="truncate">
+                            {catName} · {srv.sku} ·{' '}
+                            {srv.description || srv.pricingMethod.replace(/_/g, ' ')}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-sm font-mono-num font-semibold text-[var(--pos-primary)]">
-                      {formatCurrency(srv.basePrice, taxCurr)}/{srv.unitLabel}
-                    </span>
-                    <Plus className="w-4 h-4 text-[var(--pos-primary)]" />
-                  </div>
-                </button>
-              ))}
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="text-sm font-mono-num font-bold text-slate-900 dark:text-slate-900">
+                        {formatCurrency(srv.basePrice, taxCurr)}/{srv.unitLabel}
+                      </span>
+                      <span className="h-7 w-7 rounded-full border border-[var(--pos-primary)]/45 bg-[var(--pos-primary)]/10 text-[var(--pos-primary)] flex items-center justify-center group-hover:bg-[var(--pos-primary)] group-hover:text-white transition-colors">
+                        <Plus className="w-4 h-4" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

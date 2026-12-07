@@ -78,15 +78,15 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           borderRadius: 'var(--pos-radius)',
           ...(active ? { backgroundColor: 'var(--pos-primary)' } : {}),
         }}
-        className={`w-full ${itemHeight} px-3 flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white ${
+        className={`w-full ${itemHeight} px-3 flex items-center gap-3 text-sm transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white ${
           railOnly ? 'justify-center px-0' : ''
         } ${
           active
-            ? 'text-white shadow-xs'
-            : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            ? 'text-white font-semibold shadow-xs ring-1 ring-white/25'
+            : 'text-white/80 font-medium hover:bg-white/10 hover:text-white'
         }`}
       >
-        <Icon className="w-4 h-4 shrink-0" />
+        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-white/75'}`} />
         {!railOnly && <span className="truncate">{meta.label}</span>}
       </button>
     );

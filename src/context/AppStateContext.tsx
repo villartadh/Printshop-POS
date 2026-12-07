@@ -12,6 +12,8 @@ import { DEFAULT_MODULE_ORDER, DEFAULT_SETTINGS } from '../shared/defaults.ts';
 import {
   DEFAULT_DARK_PALETTE,
   getColorTemplateById,
+  resolvePaletteForMode,
+  resolveReadableAccentText,
   sanitizeThemePaletteColors,
 } from '../shared/colorTemplates.ts';
 import { sanitizeHexColor } from '../shared/security.ts';
@@ -253,6 +255,12 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
   root.style.setProperty(
     '--pos-font',
     `"${tokens.fontFamily}", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`,
+  );
+
+  const resolvedPalette = resolvePaletteForMode(tokens, shouldBeDark);
+  root.style.setProperty(
+    '--pos-accent-text',
+    resolveReadableAccentText(resolvedPalette, shouldBeDark),
   );
 
   if (!shouldBeDark) {

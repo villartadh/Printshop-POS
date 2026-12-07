@@ -261,7 +261,7 @@ export const DailySalesSummaryChart: React.FC<DailySalesSummaryChartProps> = ({
           <div className="text-[11px] text-[var(--pos-text-muted)]">Peak Day</div>
           <div
             data-testid="daily-sales-7d-peak"
-            className="text-base font-bold font-mono-num text-[var(--pos-primary)] mt-0.5"
+            className="text-base font-bold font-mono-num text-[var(--pos-accent-text)] mt-0.5"
           >
             {summary.peakDay
               ? formatCurrency(summary.peakDay.revenue, taxCurrency)

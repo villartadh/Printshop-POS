@@ -23,7 +23,7 @@ import {
   StatusIndicator,
 } from '../../components/ui/Primitives.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
-import { ServiceIcon } from '../../components/ui/ServiceIcon.tsx';
+import { getServiceVisualTheme, ServiceIcon } from '../../components/ui/ServiceIcon.tsx';
 import { ServiceEditorModal } from '../../components/services/ServiceEditorModal.tsx';
 
 export const ServicesModule: React.FC = () => {
@@ -263,25 +263,35 @@ export const ServicesModule: React.FC = () => {
               {
                 key: 'name',
                 label: 'Service & Dynamic Rules',
-                render: (s) => (
-                  <div className="flex items-center gap-2.5">
-                    <div className="h-8 w-8 rounded-lg bg-[var(--pos-primary)]/10 text-[var(--pos-primary)] flex items-center justify-center shrink-0">
-                      <ServiceIcon name={s.iconName} className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[var(--pos-text)] flex items-center gap-1.5">
-                        <span className="truncate">{s.name}</span>
-                        {s.isFavorite && <Star className="w-3 h-3 text-[#D97706] fill-current shrink-0" />}
+                render: (s) => {
+                  const catName =
+                    categories.find((c) => c.id === s.categoryId)?.name || 'Uncategorized';
+                  const visual = getServiceVisualTheme({
+                    iconName: s.iconName,
+                    categoryName: catName,
+                    categoryId: s.categoryId,
+                  });
+                  return (
+                    <div className="flex items-center gap-2.5">
+                      <div
+                        className={`h-9 w-9 rounded-xl border ${visual.badgeBgClass} ${visual.badgeBorderClass} ${visual.badgeTextClass} flex items-center justify-center shrink-0`}
+                      >
+                        <ServiceIcon name={s.iconName} className="w-4 h-4" />
                       </div>
-                      <div className="text-[11px] text-[var(--pos-text-muted)] truncate">
-                        {s.sku}
-                        {s.barcode ? ` · ${s.barcode}` : ''} ·{' '}
-                        {categories.find((c) => c.id === s.categoryId)?.name || 'Uncategorized'} ·{' '}
-                        {describeServiceRules(s)}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[var(--pos-text)] flex items-center gap-1.5">
+                          <span className="truncate">{s.name}</span>
+                          {s.isFavorite && <Star className="w-3 h-3 text-[#D97706] fill-current shrink-0" />}
+                        </div>
+                        <div className="text-[11px] text-[var(--pos-text-muted)] truncate">
+                          {s.sku}
+                          {s.barcode ? ` · ${s.barcode}` : ''} · {catName} ·{' '}
+                          {describeServiceRules(s)}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ),
+                  );
+                },
               },
               {
                 key: 'method',
