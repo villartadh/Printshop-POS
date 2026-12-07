@@ -202,7 +202,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const handleDownloadHtml = () => {
     const el = printableRef.current || document.getElementById('printable-document');
     if (!el) return;
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(docReference)}</title><style>body{font-family:monospace;padding:16px;background:#fff;color:#000;}</style></head><body>${el.innerHTML}</body></html>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline';"><title>${escapeHtml(docReference)}</title><style>body{font-family:monospace;padding:16px;background:#fff;color:#000;}</style></head><body>${el.innerHTML}</body></html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

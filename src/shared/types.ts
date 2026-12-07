@@ -54,7 +54,7 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 export type InterfaceDensity = 'comfortable' | 'compact' | 'touch';
 export type PlatformPreviewMode = 'auto' | 'windows' | 'web' | 'tablet' | 'mobile';
 
-export interface DesignTokens {
+export interface ThemePaletteColors {
   primary: string;
   primaryHover: string;
   navBackground: string;
@@ -63,14 +63,19 @@ export interface DesignTokens {
   primaryText: string;
   secondaryText: string;
   border: string;
+  info: string;
+}
+
+export interface DesignTokens extends ThemePaletteColors {
   success: string;
   warning: string;
   error: string;
-  info: string;
   borderRadiusPx: number;
   fontFamily: string;
   fontSizeScale: number; // 0.9 | 1 | 1.1 | 1.2
   sidebarWidthPx: number;
+  colorPresetId?: string;
+  darkTokens?: ThemePaletteColors;
 }
 
 export interface BrandingConfig {

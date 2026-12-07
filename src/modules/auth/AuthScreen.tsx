@@ -11,6 +11,7 @@ export const AuthScreen: React.FC = () => {
     setupAdmin,
     loginWithPassword,
     loginWithPin,
+    recoverAdminAccess,
   } = useApp();
 
   const [mode, setMode] = useState<'password' | 'pin' | 'recovery'>('password');
@@ -19,6 +20,8 @@ export const AuthScreen: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
+  const [showOwnerRecoveryForm, setShowOwnerRecoveryForm] = useState(false);
+  const [recoveryKey, setRecoveryKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,12 +79,12 @@ export const AuthScreen: React.FC = () => {
     <div className="min-h-dvh flex flex-col lg:flex-row bg-[var(--pos-bg)]">
       {/* Left Brand Panel (Desktop) / Top Header (Mobile) */}
       <div
-        style={{ backgroundColor: settings.tokens.navBackground }}
+        style={{ backgroundColor: 'var(--pos-nav-bg)' }}
         className="lg:w-[44%] px-6 py-10 lg:p-12 text-white flex flex-col justify-between"
       >
         <div className="flex items-center gap-3">
           <div
-            style={{ backgroundColor: settings.tokens.primary }}
+            style={{ backgroundColor: 'var(--pos-primary)' }}
             className="h-11 w-11 rounded-xl flex items-center justify-center shrink-0 shadow-sm"
           >
             {settings.branding.logoDataUrl ? (
@@ -97,7 +100,7 @@ export const AuthScreen: React.FC = () => {
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight">{settings.branding.appName}</h1>
-            <p className="text-xs text-teal-200/90">{settings.branding.tagline}</p>
+            <p className="text-xs text-white/80">{settings.branding.tagline}</p>
           </div>
         </div>
 
@@ -117,7 +120,7 @@ export const AuthScreen: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-slate-300">
           <div className="hidden lg:flex items-center gap-6">
             <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-teal-300" />
+              <ShieldCheck className="w-4 h-4 text-white/85" />
               Role-based access control
             </span>
             <span aria-hidden="true">·</span>
@@ -344,15 +347,114 @@ export const AuthScreen: React.FC = () => {
                     Password & PIN Recovery
                   </h3>
                   <p className="text-xs text-[var(--pos-text-muted)] leading-relaxed">
-                    For point-of-sale security, staff passwords and cashier PINs are managed by your store administrator under Settings → Users & Roles. Ask an administrator to assign a temporary password or reset your terminal PIN.
+                    For point-of-sale security, staff passwords and cashier PINs are managed by your store administrator under Settings → Users &amp; Devices. Ask an administrator to assign a new password or reset your terminal PIN.
                   </p>
-                  <Button
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => setMode('password')}
-                  >
-                    Back to Sign In
-                  </Button>
+
+                  {!showOwnerRecoveryForm ? (
+                    <div className="pt-1 space-y-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="w-full"
+                        onClick={() => {
+                          setError(null);
+                          setShowOwnerRecoveryForm(true);
+                        }}
+                      >
+                        Use Server Owner Recovery Key
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        className="w-full"
+                        onClick={() => {
+                          setError(null);
+                          setMode('password');
+                        }}
+                      >
+                        Back to Sign In
+                      </Button>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setError(null);
+                        setSubmitting(true);
+                        try {
+                          await recoverAdminAccess({
+                            recoveryKey,
+                            username,
+                            fullName,
+                            password,
+                            pin,
+                          });
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to recover administrator access.',
+                          );
+                        } finally {
+                          setSubmitting(false);
+                        }
+                      }}
+                      className="space-y-3 pt-2 border-t border-[var(--pos-border)]"
+                    >
+                      <Input
+                        label="Server Recovery Key"
+                        type="password"
+                        placeholder="ADMIN_RECOVERY_KEY configured on host"
+                        value={recoveryKey}
+                        onChange={(e) => setRecoveryKey(e.target.value)}
+                        required
+                      />
+                      <Input
+                        label="Admin Full Name"
+                        placeholder="e.g. Store Owner"
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        required
+                      />
+                      <Input
+                        label="Admin Username"
+                        placeholder="e.g. admin"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        required
+                      />
+                      <Input
+                        label="New Password (6+ characters)"
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                      />
+                      <Input
+                        label="New Cashier PIN (Optional, 4–6 digits)"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={pin}
+                        onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                      />
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="flex-1"
+                          onClick={() => {
+                            setError(null);
+                            setShowOwnerRecoveryForm(false);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button type="submit" className="flex-1" loading={submitting}>
+                          Reset &amp; Sign In
+                        </Button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
             </Card>

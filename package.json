@@ -13,6 +13,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
+    "auth:reset": "tsx scripts/reset-credentials.ts",
     "desktop:build:server": "node scripts/build-electron-server.mjs",
     "desktop:preview": "npm run build && npm run desktop:build:server && npx electron .",
     "desktop:build:exe": "npm run build && npm run desktop:build:server && npx electron-builder --win --config electron-builder.json",

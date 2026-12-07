@@ -11,6 +11,17 @@ import {
 } from '../auth.ts';
 import { mergeRolePermissions } from '../../shared/permissions.ts';
 import {
+  DEFAULT_DARK_PALETTE,
+  getColorTemplateById,
+  sanitizeThemePaletteColors,
+} from '../../shared/colorTemplates.ts';
+import {
+  isSafeEntityId,
+  sanitizeBrandingLogoDataUrl,
+  sanitizeHexColor,
+} from '../../shared/security.ts';
+import { parseFiniteNumber, requireNonEmptyString, requirePlainObject } from '../httpUtils.ts';
+import {
   genId,
   mapInventoryItemRow,
   mapPrintJobRow,
@@ -254,9 +265,22 @@ catalogRouter.put(
   requireAuth,
   requirePermission('manage_settings', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
-    const incoming = req.body as AppSettings;
-    if (!incoming || !incoming.branding || !incoming.tokens) {
+    const incomingRaw = requirePlainObject(req.body, 'Settings payload');
+    const incoming = incomingRaw as unknown as AppSettings;
+    if (
+      !incoming.branding ||
+      typeof incoming.branding !== 'object' ||
+      Array.isArray(incoming.branding) ||
+      !incoming.tokens ||
+      typeof incoming.tokens !== 'object' ||
+      Array.isArray(incoming.tokens)
+    ) {
       return res.status(400).json({ error: 'Invalid settings payload.' });
+    }
+
+    const logoValidation = sanitizeBrandingLogoDataUrl(incoming.branding.logoDataUrl);
+    if (!logoValidation.valid) {
+      return res.status(400).json({ error: logoValidation.error });
     }
 
     const taxRateRaw = incoming.taxAndCurrency?.taxRatePercent;
@@ -299,6 +323,13 @@ catalogRouter.put(
       return res.status(400).json({ error: 'POS cart panel width must be between 280px and 720px.' });
     }
 
+    const existingRow = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get('app_settings') as
+      | { value_json: string }
+      | undefined;
+    const existingSettings = existingRow
+      ? parseJsonSafe<AppSettings>(existingRow.value_json, DEFAULT_SETTINGS)
+      : DEFAULT_SETTINGS;
+
     const existingPermissions = getRolePermissionsFromDb();
     const canManageUsers = userHasPermission(req.authUser, 'manage_users');
     const incomingPermissions = incoming.rolePermissions
@@ -315,9 +346,64 @@ catalogRouter.put(
       });
     }
 
+    const sanitizedTokensBase = sanitizeThemePaletteColors(incoming.tokens, DEFAULT_SETTINGS.tokens);
+    const presetId =
+      typeof incoming.tokens.colorPresetId === 'string' &&
+      getColorTemplateById(incoming.tokens.colorPresetId)
+        ? incoming.tokens.colorPresetId
+        : incoming.tokens.colorPresetId === 'custom'
+          ? 'custom'
+          : DEFAULT_SETTINGS.tokens.colorPresetId;
+    const preset = getColorTemplateById(presetId);
+    const sanitizedDarkTokens =
+      incoming.tokens.darkTokens && typeof incoming.tokens.darkTokens === 'object'
+        ? sanitizeThemePaletteColors(
+            incoming.tokens.darkTokens,
+            preset?.dark ?? DEFAULT_DARK_PALETTE,
+          )
+        : undefined;
+
     const updated: AppSettings = {
-      ...incoming,
+      themeMode: incoming.themeMode ?? existingSettings.themeMode,
+      density: incoming.density ?? existingSettings.density,
+      defaultLandingModule: incoming.defaultLandingModule ?? existingSettings.defaultLandingModule,
+      moduleOrder: Array.isArray(incoming.moduleOrder) ? incoming.moduleOrder : existingSettings.moduleOrder,
+      hiddenModules: Array.isArray(incoming.hiddenModules)
+        ? incoming.hiddenModules
+        : existingSettings.hiddenModules,
+      ...(incoming.shellPreferences !== undefined
+        ? { shellPreferences: incoming.shellPreferences }
+        : existingSettings.shellPreferences !== undefined
+          ? { shellPreferences: existingSettings.shellPreferences }
+          : {}),
+      tokens: {
+        ...DEFAULT_SETTINGS.tokens,
+        ...incoming.tokens,
+        ...sanitizedTokensBase,
+        success: sanitizeHexColor(incoming.tokens.success, DEFAULT_SETTINGS.tokens.success),
+        warning: sanitizeHexColor(incoming.tokens.warning, DEFAULT_SETTINGS.tokens.warning),
+        error: sanitizeHexColor(incoming.tokens.error, DEFAULT_SETTINGS.tokens.error),
+        colorPresetId: presetId,
+        ...(sanitizedDarkTokens ? { darkTokens: sanitizedDarkTokens } : {}),
+      },
+      branding: {
+        ...incoming.branding,
+        logoDataUrl: logoValidation.value,
+      },
+      posLayout: incoming.posLayout ?? existingSettings.posLayout,
+      dashboardWidgets: Array.isArray(incoming.dashboardWidgets)
+        ? incoming.dashboardWidgets
+        : existingSettings.dashboardWidgets,
+      receiptTemplate: incoming.receiptTemplate ?? existingSettings.receiptTemplate,
+      paymentMethods: Array.isArray(incoming.paymentMethods)
+        ? incoming.paymentMethods
+        : existingSettings.paymentMethods,
+      taxAndCurrency: incoming.taxAndCurrency ?? existingSettings.taxAndCurrency,
       rolePermissions: canManageUsers ? incomingPermissions : existingPermissions,
+      demoModeActive:
+        typeof incoming.demoModeActive === 'boolean'
+          ? incoming.demoModeActive
+          : existingSettings.demoModeActive,
       updatedAt: new Date().toISOString(),
     };
     db.prepare(
@@ -341,14 +427,18 @@ catalogRouter.post(
   requireAuth,
   requirePermission('manage_services', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
-    const { name, sortOrder } = req.body || {};
-    if (!name || !String(name).trim()) {
-      return res.status(400).json({ error: 'Category name is required.' });
-    }
+    const body = requirePlainObject(req.body, 'Category');
+    const name = requireNonEmptyString(body.name, 'Category name', 80);
+    const sortOrder = parseFiniteNumber(body.sortOrder, 'Sort order', {
+      min: 0,
+      max: 10000,
+      integer: true,
+      fallback: 10,
+    });
     const cat: ServiceCategory = {
       id: genId('cat'),
-      name: String(name).trim(),
-      sortOrder: Number(sortOrder) || 10,
+      name,
+      sortOrder,
       isDemo: false,
     };
     db.prepare('INSERT INTO categories (id, name, sort_order, is_demo) VALUES (?, ?, ?, 0)').run(
@@ -405,7 +495,11 @@ catalogRouter.post(
       }
     }
 
-    const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : genId('srv');
+    const requestedId = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : '';
+    if (requestedId && !isSafeEntityId(requestedId)) {
+      return res.status(400).json({ error: 'Invalid service ID format.' });
+    }
+    const id = requestedId || genId('srv');
     const now = new Date().toISOString();
     db.prepare(`
       INSERT INTO services (

@@ -343,6 +343,77 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
     ],
   },
 
+  'POST /auth/change-credentials': {
+    summary: 'Update own password, PIN, or username',
+    description:
+      'Allows the authenticated user to rotate their password, terminal PIN, or username after verifying their current password, revoking other active sessions.',
+    requestBody: {
+      contentType: 'application/json',
+      fields: [
+        { name: 'currentPassword', type: 'string', required: true, description: 'Current password for re-authentication.' },
+        { name: 'newUsername', type: 'string', required: false, description: 'Optional replacement username.' },
+        { name: 'newPassword', type: 'string', required: false, description: 'Optional replacement password (6–200 chars).' },
+        { name: 'newPin', type: 'string', required: false, description: 'Optional 4–6 digit PIN or empty string to clear.' },
+      ],
+      example: { currentPassword: 'CurrentPassword123', newPassword: 'NewPassword456', newPin: '5678' },
+    },
+    responses: [
+      { status: 200, label: 'OK', description: 'Updated user profile.', example: USER_SUMMARY_EXAMPLE },
+      ERR_400('New password must be 6 to 200 characters.'),
+      ERR_401,
+      ERR_409('That username is already taken.'),
+    ],
+  },
+
+  'POST /auth/reset-credentials': {
+    summary: 'Reset all store login credentials',
+    description:
+      'Administrator-only endpoint requiring current password verification and explicit confirmation to clear all users and sessions and return to first-run setup without deleting catalog or sales data.',
+    requestBody: {
+      contentType: 'application/json',
+      fields: [
+        { name: 'currentPassword', type: 'string', required: true, description: 'Current administrator password.' },
+        { name: 'confirmPhrase', type: 'string', required: true, description: 'Must equal "RESET".' },
+      ],
+      example: { currentPassword: 'AdminPassword123', confirmPhrase: 'RESET' },
+    },
+    responses: [
+      { status: 200, label: 'OK', description: 'All accounts and sessions cleared; setup required.', example: { ok: true, needsSetup: true } },
+      ERR_400('Type RESET to confirm clearing all login credentials.'),
+      ERR_401,
+      ERR_403,
+    ],
+  },
+
+  'POST /auth/recover-admin': {
+    summary: 'Recover admin access via server recovery key',
+    description:
+      'Protected endpoint gated by the host ADMIN_RECOVERY_KEY environment variable (12+ chars) to reclaim administrator credentials and revoke prior sessions.',
+    requestBody: {
+      contentType: 'application/json',
+      fields: [
+        { name: 'recoveryKey', type: 'string', required: true, description: 'Matches host ADMIN_RECOVERY_KEY.' },
+        { name: 'username', type: 'string', required: true, description: 'Admin username to create or update.' },
+        { name: 'fullName', type: 'string', required: true, description: 'Admin full name.' },
+        { name: 'password', type: 'string', required: true, description: 'New admin password (6–200 chars).' },
+        { name: 'pin', type: 'string', required: false, description: 'Optional 4–6 digit terminal PIN.' },
+        { name: 'email', type: 'string', required: false, description: 'Optional contact email.' },
+      ],
+      example: {
+        recoveryKey: '<server-recovery-key>',
+        username: 'admin',
+        fullName: 'Store Owner',
+        password: 'NewAdminPassword123',
+        pin: '1234',
+      },
+    },
+    responses: [
+      { status: 201, label: 'Created', description: 'Recovered admin session.', example: SESSION_EXAMPLE },
+      ERR_400('New password must be 6 to 200 characters.'),
+      ERR_401,
+    ],
+  },
+
   // ---------------- CATALOG & SETTINGS ----------------
   'GET /bootstrap': {
     summary: 'Load initial POS workspace state',

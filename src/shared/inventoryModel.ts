@@ -85,6 +85,110 @@ export function getBelowMinimumItems(items: InventoryItem[]): InventoryItem[] {
     });
 }
 
+export type ReorderThresholdSeverity =
+  | 'out_of_stock'
+  | 'critical_below_min'
+  | 'below_reorder';
+
+export interface BelowReorderInventoryEntry {
+  item: InventoryItem;
+  inventoryItemId: string;
+  name: string;
+  sku: string;
+  category: string;
+  unit: string;
+  supplierName: string;
+  currentStock: number;
+  reorderThreshold: number;
+  minimumThreshold: number;
+  deficit: number;
+  suggestedOrderQty: number;
+  stockRatioPercent: number;
+  severity: ReorderThresholdSeverity;
+}
+
+const SEVERITY_SORT_RANK: Record<ReorderThresholdSeverity, number> = {
+  out_of_stock: 0,
+  critical_below_min: 1,
+  below_reorder: 2,
+};
+
+export function getItemsBelowReorderThreshold(
+  items: InventoryItem[],
+): BelowReorderInventoryEntry[] {
+  if (!Array.isArray(items)) return [];
+
+  const entries: BelowReorderInventoryEntry[] = [];
+
+  for (const item of items) {
+    if (!item) continue;
+    const currentStock = Math.max(0, safeNumber(item.currentStock ?? item.quantityOnHand, 0));
+    const reorderThreshold = Math.max(
+      0,
+      safeNumber(item.reorderLevel ?? item.reorderThreshold, 0),
+    );
+    const minimumThreshold = Math.max(0, safeNumber(item.minimumThreshold, 0));
+    const belowMin = minimumThreshold > 0 && currentStock < minimumThreshold;
+    const belowReorder =
+      currentStock <= 0 ||
+      (reorderThreshold > 0 ? currentStock <= reorderThreshold : false) ||
+      belowMin;
+
+    if (!belowReorder) continue;
+
+    const severity: ReorderThresholdSeverity =
+      currentStock <= 0
+        ? 'out_of_stock'
+        : belowMin
+          ? 'critical_below_min'
+          : 'below_reorder';
+
+    const targetThreshold = Math.max(reorderThreshold, minimumThreshold);
+    const deficit = Math.max(0, Number((targetThreshold - currentStock).toFixed(2)));
+    const stockRatioPercent =
+      targetThreshold > 0
+        ? Math.min(100, Math.max(0, Math.round((currentStock / targetThreshold) * 100)))
+        : currentStock <= 0
+          ? 0
+          : 100;
+    const suggestedOrderQty = getSuggestedRestockQuantity({
+      quantityOnHand: currentStock,
+      reorderLevel: targetThreshold,
+      reorderQuantity: item.reorderQuantity,
+    });
+    const sup = extractSupplierInfo(item);
+
+    entries.push({
+      item,
+      inventoryItemId: item.id,
+      name: item.name || 'Unnamed Item',
+      sku: item.sku || '',
+      category: item.category || 'Supplies',
+      unit: item.unit || 'pc',
+      supplierName: sup.name || 'Unassigned Supplier',
+      currentStock,
+      reorderThreshold,
+      minimumThreshold,
+      deficit,
+      suggestedOrderQty,
+      stockRatioPercent,
+      severity,
+    });
+  }
+
+  return entries.sort((a, b) => {
+    const rankDiff = SEVERITY_SORT_RANK[a.severity] - SEVERITY_SORT_RANK[b.severity];
+    if (rankDiff !== 0) return rankDiff;
+    if (a.stockRatioPercent !== b.stockRatioPercent) {
+      return a.stockRatioPercent - b.stockRatioPercent;
+    }
+    if (b.deficit !== a.deficit) {
+      return b.deficit - a.deficit;
+    }
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export function buildReorderRequestList(
   items: InventoryItem[],
   scope: ReorderRequestScope = 'below_minimum',

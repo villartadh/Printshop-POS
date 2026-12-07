@@ -250,6 +250,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
 <html>
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline';" />
   <title>${escapeHtml(docTitle)}</title>
   <style>
     * { box-sizing: border-box; }

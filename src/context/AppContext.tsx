@@ -302,6 +302,24 @@ interface AppContextValue {
       customPermissions?: UserCustomPermissions;
     },
   ) => Promise<UserAccount>;
+  changeOwnCredentials: (payload: {
+    currentPassword: string;
+    newUsername?: string;
+    newPassword?: string;
+    newPin?: string | null;
+  }) => Promise<UserAccount>;
+  resetAllCredentials: (payload: {
+    currentPassword: string;
+    confirmPhrase: string;
+  }) => Promise<void>;
+  recoverAdminAccess: (payload: {
+    recoveryKey: string;
+    username: string;
+    fullName: string;
+    email?: string;
+    password: string;
+    pin?: string;
+  }) => Promise<void>;
 
   // Domain Actions
   refreshBootstrap: () => Promise<void>;
@@ -992,6 +1010,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await Promise.all([refreshBootstrap(), refreshAuthStatus()]);
     notify(`Updated staff profile for ${updated.fullName}.`, 'success');
     return updated;
+  };
+
+  const changeOwnCredentials = async (payload: {
+    currentPassword: string;
+    newUsername?: string;
+    newPassword?: string;
+    newPin?: string | null;
+  }) => {
+    const updated = await apiRequest<UserAccount>('/api/auth/change-credentials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setSession((prev) => (prev ? { ...prev, user: updated } : prev));
+    await Promise.all([refreshBootstrap(), refreshAuthStatus()]);
+    notify('Your login credentials have been updated.', 'success');
+    return updated;
+  };
+
+  const resetAllCredentials = async (payload: {
+    currentPassword: string;
+    confirmPhrase: string;
+  }) => {
+    await apiRequest<{ ok: boolean; needsSetup: boolean }>('/api/auth/reset-credentials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setMemoryToken('');
+    setSession(null);
+    setIsLocked(false);
+    setQuickUsers([]);
+    setUsers([]);
+    setAuditLogs([]);
+    await removeOfflineSnapshot('bootstrap');
+    await refreshOfflineDbStatus();
+    setNeedsSetup(true);
+    await refreshAuthStatus();
+    notify('Store login credentials reset. Set up a new admin account.', 'info');
+  };
+
+  const recoverAdminAccess = async (payload: {
+    recoveryKey: string;
+    username: string;
+    fullName: string;
+    email?: string;
+    password: string;
+    pin?: string;
+  }) => {
+    const dev = getDeviceDescriptor();
+    const res = await apiRequest<AuthSession>('/api/auth/recover-admin', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, ...dev }),
+    });
+    await completeSignIn(res);
+    notify(`Recovered admin access for ${res.user.fullName}.`, 'success');
   };
 
   const saveSettings = async (next: AppSettings) => {
@@ -2144,6 +2216,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     canAccessModule,
     createStaffAccount,
     updateStaffAccount,
+    changeOwnCredentials,
+    resetAllCredentials,
+    recoverAdminAccess,
     refreshBootstrap,
     saveSettings,
     setThemeMode,

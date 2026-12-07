@@ -76,7 +76,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         aria-current={active ? 'page' : undefined}
         style={{
           borderRadius: 'var(--pos-radius)',
-          ...(active ? { backgroundColor: settings.tokens.primary } : {}),
+          ...(active ? { backgroundColor: 'var(--pos-primary)' } : {}),
         }}
         className={`w-full ${itemHeight} px-3 flex items-center gap-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-white ${
           railOnly ? 'justify-center px-0' : ''
@@ -96,7 +96,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
     <aside
       aria-label="Primary navigation"
       style={{
-        backgroundColor: settings.tokens.navBackground,
+        backgroundColor: 'var(--pos-nav-bg)',
         width: railOnly ? '68px' : `${expandedWidth}px`,
       }}
       className="shrink-0 text-white flex flex-col justify-between border-r border-white/10 transition-[width] duration-150 select-none"
@@ -107,7 +107,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           <div className={`flex items-center gap-2.5 min-w-0 ${railOnly ? 'mx-auto' : ''}`}>
             <div
               style={{
-                backgroundColor: settings.tokens.primary,
+                backgroundColor: 'var(--pos-primary)',
                 borderRadius: 'var(--pos-radius)',
               }}
               className="h-9 w-9 flex items-center justify-center shrink-0 overflow-hidden"
@@ -128,7 +128,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
                 <div className="text-sm font-bold truncate leading-tight">
                   {settings.branding.appName}
                 </div>
-                <div className="text-[11px] text-teal-200/80 truncate leading-tight mt-0.5">
+                <div className="text-[11px] text-white/75 truncate leading-tight mt-0.5">
                   {settings.branding.businessName}
                 </div>
               </div>

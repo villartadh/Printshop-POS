@@ -208,18 +208,18 @@ inventoryRouter.post(
         ? Math.max(0, Number(i.reorderQuantity) || 0)
         : Math.max(reorderLevel * 2, 0);
     const unitCost = Math.max(0, Number(i.unitCost) || 0);
-    const itemName = i.name!.trim();
+    const itemName = i.name!.trim().slice(0, 160);
 
     const supplierDetails = i.supplierDetails ?? i.supplierInfo;
-    const supplierName = (i.supplier ?? supplierDetails?.name ?? '').trim();
-    const supplierContact = (i.supplierContact ?? supplierDetails?.contact ?? '').trim();
-    const supplierSku = (i.supplierSku ?? supplierDetails?.supplierSku ?? '').trim();
+    const supplierName = (i.supplier ?? supplierDetails?.name ?? '').trim().slice(0, 140);
+    const supplierContact = (i.supplierContact ?? supplierDetails?.contact ?? '').trim().slice(0, 140);
+    const supplierSku = (i.supplierSku ?? supplierDetails?.supplierSku ?? '').trim().slice(0, 80);
     const leadTimeDays = Math.max(0, Number(i.leadTimeDays ?? supplierDetails?.leadTimeDays) || 0);
 
     const existingSkuRows = db
       .prepare('SELECT id, sku FROM inventory_items')
       .all() as Array<{ id: string; sku: string }>;
-    const requestedSku = (i.sku || '').trim();
+    const requestedSku = (i.sku || '').trim().slice(0, 80);
     if (requestedSku) {
       const duplicate = existingSkuRows.find(
         (row) => row.sku.trim().toUpperCase() === requestedSku.toUpperCase(),
@@ -234,8 +234,8 @@ inventoryRouter.post(
     const finalSku =
       requestedSku ||
       generateUniqueInventorySku({
-        categoryId: (i.categoryId || '').trim(),
-        categoryName: (i.category || 'Supplies').trim(),
+        categoryId: (i.categoryId || '').trim().slice(0, 80),
+        categoryName: (i.category || 'Supplies').trim().slice(0, 80),
         supplier: supplierName,
         existingItems: existingSkuRows,
       }).sku;
@@ -250,12 +250,12 @@ inventoryRouter.post(
       `).run(
         id,
         finalSku,
-        (i.barcode || '').trim(),
+        (i.barcode || '').trim().slice(0, 80),
         itemName,
-        (i.categoryId || '').trim(),
-        (i.category || 'Supplies').trim(),
+        (i.categoryId || '').trim().slice(0, 80),
+        (i.category || 'Supplies').trim().slice(0, 80),
         i.itemType === 'finished_product' ? 'finished_product' : 'consumable',
-        i.unit!.trim(),
+        i.unit!.trim().slice(0, 32),
         initialQty,
         Math.max(0, Number(i.reservedQuantity) || 0),
         reorderLevel,
@@ -266,7 +266,7 @@ inventoryRouter.post(
         supplierContact,
         supplierSku,
         leadTimeDays,
-        (i.storageLocation || '').trim(),
+        (i.storageLocation || '').trim().slice(0, 120),
         initialQty > 0 ? now : null,
         now,
         now,

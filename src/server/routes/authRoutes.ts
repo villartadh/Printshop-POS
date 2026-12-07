@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import { db, writeAuditLog } from '../db.ts';
 import {
@@ -12,6 +13,7 @@ import {
   type UserRow,
 } from '../auth.ts';
 import { sanitizeCustomPermissions } from '../../shared/permissions.ts';
+import { isValidUsername } from '../../shared/security.ts';
 import {
   optionalString,
   requireNonEmptyString,
@@ -89,6 +91,11 @@ authRouter.get('/auth/status', (_req, res) => {
 authRouter.post('/auth/setup-admin', (req, res) => {
   const body = requirePlainObject(req.body, 'Setup request');
   const username = requireNonEmptyString(body.username, 'Username', 60).toLowerCase();
+  if (!isValidUsername(username)) {
+    return res.status(400).json({
+      error: 'Username must be 2–60 lowercase letters, numbers, dots, underscores, or hyphens.',
+    });
+  }
   const fullName = requireNonEmptyString(body.fullName, 'Full name', 120);
   const password = typeof body.password === 'string' ? body.password : '';
   if (password.length < 6 || password.length > 200) {
@@ -295,6 +302,11 @@ authRouter.post(
   (req: AuthenticatedRequest, res) => {
     const body = requirePlainObject(req.body, 'User payload');
     const normalized = requireNonEmptyString(body.username, 'Username', 60).toLowerCase();
+    if (!isValidUsername(normalized)) {
+      return res.status(400).json({
+        error: 'Username must be 2–60 lowercase letters, numbers, dots, underscores, or hyphens.',
+      });
+    }
     const fullName = requireNonEmptyString(body.fullName, 'Full name', 120);
     const password = typeof body.password === 'string' ? body.password : '';
     const role = typeof body.role === 'string' ? body.role : '';
@@ -416,6 +428,22 @@ authRouter.patch(
       nextCustomPermissionsJson,
       id,
     );
+
+    const passwordChanged = typeof newPassword === 'string' && newPassword.length >= 6;
+    const pinChanged = newPin !== undefined;
+    const roleChanged = nextRole !== existing.role;
+    const activeChanged = nextIsActive !== existing.is_active;
+
+    if (passwordChanged || pinChanged || roleChanged || activeChanged) {
+      const editingSelfWithoutDeactivation =
+        req.authUser?.id === id && nextIsActive === 1 && !roleChanged;
+      if (editingSelfWithoutDeactivation && req.sessionId) {
+        db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(id, req.sessionId);
+      } else {
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      }
+    }
+
     writeAuditLog(
       req.authUser!.id,
       req.authUser!.fullName,
@@ -428,3 +456,258 @@ authRouter.patch(
     return res.json(sanitizeUser(updated));
   },
 );
+
+authRouter.post('/auth/change-credentials', requireAuth, (req: AuthenticatedRequest, res) => {
+  const body = requirePlainObject(req.body, 'Credential update payload');
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  if (!currentPassword) {
+    return res.status(400).json({ error: 'Current password is required to update credentials.' });
+  }
+
+  const existing = db
+    .prepare('SELECT * FROM users WHERE id = ? AND is_active = 1')
+    .get(req.authUser!.id) as UserRow | undefined;
+  if (!existing) {
+    return res.status(401).json({ error: 'Account inactive or unavailable.' });
+  }
+
+  const rateKeys = getAuthRateLimitKeys(req, `change:${existing.username}`);
+  const rateState = isAuthRateLimited(rateKeys);
+  if (rateState.limited) {
+    res.setHeader('Retry-After', String(rateState.retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many failed verification attempts. Please wait a few minutes and try again.',
+    });
+  }
+
+  if (!verifySecret(currentPassword, existing.password_hash)) {
+    recordAuthFailure(rateKeys);
+    return res.status(401).json({ error: 'Current password is incorrect.' });
+  }
+  clearAuthFailures(rateKeys);
+
+  const hasUsernameUpdate = typeof body.newUsername === 'string' && body.newUsername.trim().length > 0;
+  const hasPasswordUpdate = typeof body.newPassword === 'string' && body.newPassword.length > 0;
+  const hasPinUpdate = body.newPin !== undefined;
+  if (!hasUsernameUpdate && !hasPasswordUpdate && !hasPinUpdate) {
+    return res.status(400).json({ error: 'Provide a new username, password, or PIN to update.' });
+  }
+
+  let nextUsername = existing.username;
+  if (hasUsernameUpdate) {
+    const candidate = String(body.newUsername).trim().toLowerCase();
+    if (!isValidUsername(candidate)) {
+      return res.status(400).json({
+        error: 'Username must be 2–60 lowercase letters, numbers, dots, underscores, or hyphens.',
+      });
+    }
+    const conflict = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = ? AND id != ?')
+      .get(candidate, existing.id);
+    if (conflict) {
+      return res.status(409).json({ error: 'That username is already taken.' });
+    }
+    nextUsername = candidate;
+  }
+
+  let nextPasswordHash = existing.password_hash;
+  if (hasPasswordUpdate) {
+    const newPassword = String(body.newPassword);
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      return res.status(400).json({ error: 'New password must be 6 to 200 characters.' });
+    }
+    nextPasswordHash = hashSecret(newPassword);
+  }
+
+  let nextPinHash = existing.pin_hash;
+  if (hasPinUpdate) {
+    const pinStr = body.newPin === null ? '' : String(body.newPin).trim();
+    if (pinStr && !/^\d{4,6}$/.test(pinStr)) {
+      return res.status(400).json({ error: 'PIN must be 4 to 6 digits.' });
+    }
+    nextPinHash = pinStr ? hashSecret(pinStr) : '';
+  }
+
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE users
+      SET username = ?, password_hash = ?, pin_hash = ?
+      WHERE id = ?
+    `).run(nextUsername, nextPasswordHash, nextPinHash, existing.id);
+
+    if (req.sessionId) {
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').run(existing.id, req.sessionId);
+    } else {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+    }
+
+    writeAuditLog(
+      existing.id,
+      existing.full_name,
+      'CREDENTIALS_UPDATED',
+      'user',
+      existing.id,
+      `Self-service credential update for ${nextUsername}`,
+    );
+  })();
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(existing.id) as UserRow;
+  return res.json(sanitizeUser(updated));
+});
+
+authRouter.post(
+  '/auth/reset-credentials',
+  requireAuth,
+  requirePermission('manage_users', ['admin']),
+  (req: AuthenticatedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      return res.status(403).json({ error: 'Only the store administrator can reset store credentials.' });
+    }
+
+    const body = requirePlainObject(req.body, 'Credential reset payload');
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const confirmPhrase = typeof body.confirmPhrase === 'string' ? body.confirmPhrase.trim() : '';
+
+    if (!currentPassword) {
+      return res.status(400).json({ error: 'Current admin password is required.' });
+    }
+    if (confirmPhrase !== 'RESET') {
+      return res.status(400).json({ error: 'Type RESET to confirm clearing all login credentials.' });
+    }
+
+    const adminRow = db
+      .prepare("SELECT * FROM users WHERE id = ? AND role = 'admin' AND is_active = 1")
+      .get(req.authUser.id) as UserRow | undefined;
+    if (!adminRow) {
+      return res.status(401).json({ error: 'Administrator account unavailable.' });
+    }
+
+    const rateKeys = getAuthRateLimitKeys(req, `reset:${adminRow.username}`);
+    const rateState = isAuthRateLimited(rateKeys);
+    if (rateState.limited) {
+      res.setHeader('Retry-After', String(rateState.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many failed verification attempts. Please wait a few minutes and try again.',
+      });
+    }
+
+    if (!verifySecret(currentPassword, adminRow.password_hash)) {
+      recordAuthFailure(rateKeys);
+      return res.status(401).json({ error: 'Current admin password is incorrect.' });
+    }
+    clearAuthFailures(rateKeys);
+    authFailureBuckets.clear();
+
+    db.transaction(() => {
+      db.prepare('DELETE FROM sessions').run();
+      db.prepare('DELETE FROM users').run();
+      writeAuditLog(
+        adminRow.id,
+        adminRow.full_name,
+        'CREDENTIALS_RESET',
+        'auth',
+        'users',
+        'Administrator reset store login credentials back to first-run setup.',
+      );
+    })();
+
+    return res.json({ ok: true, needsSetup: true });
+  },
+);
+
+authRouter.post('/auth/recover-admin', (req, res) => {
+  const configuredKey = (process.env.ADMIN_RECOVERY_KEY || '').trim();
+  if (configuredKey.length < 12) {
+    return res.status(503).json({
+      error:
+        'Owner recovery key is not configured on this server. Set ADMIN_RECOVERY_KEY (12+ chars) or run "npm run auth:reset" on the host.',
+    });
+  }
+
+  const body = requirePlainObject(req.body, 'Admin recovery request');
+  const rateKeys = getAuthRateLimitKeys(req, 'recover-admin');
+  const rateState = isAuthRateLimited(rateKeys);
+  if (rateState.limited) {
+    res.setHeader('Retry-After', String(rateState.retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many failed recovery attempts. Please wait a few minutes and try again.',
+    });
+  }
+
+  const submittedKey = typeof body.recoveryKey === 'string' ? body.recoveryKey.trim() : '';
+  const expectedDigest = crypto.createHash('sha256').update(configuredKey).digest();
+  const submittedDigest = crypto.createHash('sha256').update(submittedKey).digest();
+  if (!submittedKey || !crypto.timingSafeEqual(expectedDigest, submittedDigest)) {
+    recordAuthFailure(rateKeys);
+    return res.status(401).json({ error: 'Invalid recovery key.' });
+  }
+
+  const username = requireNonEmptyString(body.username, 'Username', 60).toLowerCase();
+  if (!isValidUsername(username)) {
+    return res.status(400).json({
+      error: 'Username must be 2–60 lowercase letters, numbers, dots, underscores, or hyphens.',
+    });
+  }
+  const fullName = requireNonEmptyString(body.fullName, 'Full name', 120);
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (password.length < 6 || password.length > 200) {
+    return res.status(400).json({ error: 'New password must be 6 to 200 characters.' });
+  }
+  const pin = body.pin !== undefined && body.pin !== null && body.pin !== '' ? String(body.pin).trim() : '';
+  if (pin && !/^\d{4,6}$/.test(pin)) {
+    return res.status(400).json({ error: 'PIN must be 4 to 6 digits.' });
+  }
+
+  clearAuthFailures(rateKeys);
+  const pwHash = hashSecret(password);
+  const pinHash = pin ? hashSecret(pin) : '';
+  const email = optionalString(body.email, 140);
+  const now = new Date().toISOString();
+
+  const recoveredUserId = db.transaction(() => {
+    db.prepare('DELETE FROM sessions').run();
+    const existingByUsername = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = ?')
+      .get(username) as { id: string } | undefined;
+
+    if (existingByUsername) {
+      db.prepare(`
+        UPDATE users
+        SET full_name = ?, email = ?, role = 'admin', is_active = 1, password_hash = ?, pin_hash = ?
+        WHERE id = ?
+      `).run(fullName, email, pwHash, pinHash, existingByUsername.id);
+      writeAuditLog(
+        existingByUsername.id,
+        fullName,
+        'ADMIN_RECOVERED',
+        'user',
+        existingByUsername.id,
+        `Recovered admin credentials for @${username} via recovery key.`,
+      );
+      return existingByUsername.id;
+    }
+
+    const newId = genId('usr');
+    db.prepare(`
+      INSERT INTO users (id, username, full_name, email, role, password_hash, pin_hash, is_active, preferred_landing_module, created_at)
+      VALUES (?, ?, ?, ?, 'admin', ?, ?, 1, 'pos', ?)
+    `).run(newId, username, fullName, email, pwHash, pinHash, now);
+    writeAuditLog(
+      newId,
+      fullName,
+      'ADMIN_RECOVERED',
+      'user',
+      newId,
+      `Created recovered admin @${username} via recovery key.`,
+    );
+    return newId;
+  })();
+
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(recoveredUserId) as UserRow;
+  const session = createSessionForUser(
+    userRow,
+    optionalString(body.deviceId, 120, 'web-browser') || 'web-browser',
+    optionalString(body.deviceName, 120, 'Web Terminal') || 'Web Terminal',
+  );
+  return res.status(201).json(session);
+});

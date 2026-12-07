@@ -6,6 +6,7 @@ import {
   userHasPermission,
   type AuthenticatedRequest,
 } from '../auth.ts';
+import { requirePlainObject } from '../httpUtils.ts';
 import { applyInventoryAdjustment } from './inventoryRoutes.ts';
 import { applyTransactionCreation, transactionHasDiscounts } from './posRoutes.ts';
 import {
@@ -27,18 +28,47 @@ import {
 import type { StockMovement, StockMovementType, Transaction } from '../../shared/types.ts';
 
 export const adminRouter = express.Router();
+const MAX_SYNC_BATCH_MUTATIONS = 200;
 
 adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) => {
-  const mutations = Array.isArray(req.body?.mutations) ? req.body.mutations : [];
+  const body = requirePlainObject(req.body, 'Sync batch payload');
+  if (!Array.isArray(body.mutations)) {
+    return res.status(400).json({ error: 'mutations array is required.' });
+  }
+  if (body.mutations.length > MAX_SYNC_BATCH_MUTATIONS) {
+    return res.status(400).json({
+      error: `Sync batch cannot exceed ${MAX_SYNC_BATCH_MUTATIONS} mutations per request.`,
+    });
+  }
+  const mutations = body.mutations;
   const results: Array<{ clientMutationId: string; status: string; error?: string }> = [];
 
   for (const mut of mutations) {
+    if (!mut || typeof mut !== 'object' || Array.isArray(mut)) {
+      results.push({
+        clientMutationId: 'invalid',
+        status: 'error',
+        error: 'Invalid mutation payload entry.',
+      });
+      continue;
+    }
+    const rawMut = mut as Record<string, unknown>;
+    const clientMutationId =
+      typeof rawMut.clientMutationId === 'string' ? rawMut.clientMutationId.trim().slice(0, 120) : '';
+    if (!clientMutationId) {
+      results.push({
+        clientMutationId: 'missing',
+        status: 'error',
+        error: 'clientMutationId is required.',
+      });
+      continue;
+    }
     try {
-      if (mut.type === 'CREATE_TRANSACTION') {
+      if (rawMut.type === 'CREATE_TRANSACTION') {
         if (!userHasPermission(req.authUser, 'pos_checkout')) {
           throw new Error('Permission denied (pos_checkout).');
         }
-        const txnPayload = mut.payload as Transaction;
+        const txnPayload = requirePlainObject(rawMut.payload, 'Transaction') as unknown as Transaction;
         if (transactionHasDiscounts(txnPayload) && !userHasPermission(req.authUser, 'apply_discounts')) {
           throw new Error('Permission denied (apply_discounts).');
         }
@@ -46,16 +76,17 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
           txnPayload,
           req.authUser!.id,
           req.authUser!.fullName,
+          req.authUser,
         );
         results.push({
-          clientMutationId: mut.clientMutationId,
+          clientMutationId,
           status: out.duplicate ? 'duplicate' : 'applied',
         });
-      } else if (mut.type === 'ADJUST_INVENTORY') {
+      } else if (rawMut.type === 'ADJUST_INVENTORY') {
         if (!userHasPermission(req.authUser, 'modify_inventory')) {
           throw new Error('Permission denied (modify_inventory).');
         }
-        const adj = mut.payload as {
+        const adj = requirePlainObject(rawMut.payload, 'Inventory adjustment') as unknown as {
           inventoryItemId: string;
           movementType?: StockMovementType;
           quantityDelta?: number;
@@ -71,26 +102,26 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
           req.authUser!.fullName,
         );
         results.push({
-          clientMutationId: mut.clientMutationId,
+          clientMutationId,
           status: 'applied',
         });
       } else {
         results.push({
-          clientMutationId: mut.clientMutationId,
+          clientMutationId,
           status: 'error',
-          error: `Unsupported offline mutation type: ${String(mut?.type || 'unknown')}`,
+          error: `Unsupported offline mutation type: ${String(rawMut.type || 'unknown')}`,
         });
       }
     } catch (err) {
       results.push({
-        clientMutationId: mut.clientMutationId,
+        clientMutationId,
         status: 'error',
         error: err instanceof Error ? err.message : 'Sync failed',
       });
     }
   }
 
-  res.json({ results, syncedAt: new Date().toISOString() });
+  return res.json({ results, syncedAt: new Date().toISOString() });
 });
 
 adminRouter.post(

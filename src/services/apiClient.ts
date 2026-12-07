@@ -1,4 +1,5 @@
 import { appendDiagnosticLog } from './offlineDb.ts';
+import { isSafeApiBaseUrl } from '../shared/security.ts';
 
 let memoryAccessToken = '';
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -41,8 +42,11 @@ export function getApiBaseUrl(): string {
   } catch {
     // Ignore restricted storage environments
   }
-  const raw = envUrl || storedUrl;
-  return raw ? raw.replace(/\/+$/, '') : '';
+  const candidate = envUrl || storedUrl;
+  if (!candidate || !isSafeApiBaseUrl(candidate)) {
+    return '';
+  }
+  return candidate.replace(/\/+$/, '');
 }
 
 export function resolveApiUrl(path: string): string {

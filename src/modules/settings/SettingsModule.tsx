@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
@@ -8,20 +9,29 @@ import {
   EyeOff,
   Globe,
   KeyRound,
+  Moon,
+  Palette,
   Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sun,
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { apiRequest, fetchAuthorizedBlob } from '../../services/apiClient.ts';
+import {
+  SHOP_COLOR_TEMPLATES,
+  applyColorTemplateToTokens,
+  resolvePaletteForMode,
+} from '../../shared/colorTemplates.ts';
 import type {
   AppSettings,
   AuthorizedSessionRecord,
   CategoryTaxRule,
   ModuleId,
   TaxRegionRule,
+  ThemeMode,
   UserAccount,
   UserRole,
 } from '../../shared/types.ts';
@@ -32,6 +42,7 @@ import {
   type PermissionKey,
   type UserCustomPermissions,
 } from '../../shared/permissions.ts';
+import { sanitizeBrandingLogoDataUrl } from '../../shared/security.ts';
 import { Button, Card, Input, Select, StatusIndicator } from '../../components/ui/Primitives.tsx';
 import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
@@ -56,6 +67,7 @@ const MODULE_LABELS: Record<ModuleId, string> = {
 
 export const SettingsModule: React.FC = () => {
   const {
+    session,
     settings,
     categories,
     users,
@@ -66,9 +78,12 @@ export const SettingsModule: React.FC = () => {
     hasPermission,
     createStaffAccount,
     updateStaffAccount,
+    changeOwnCredentials,
+    resetAllCredentials,
     saveSettings,
     setThemeMode,
     setDensity,
+    updateTokens,
     resetSettingsToDefaults,
     syncNow,
     seedDemo,
@@ -109,6 +124,18 @@ export const SettingsModule: React.FC = () => {
   const [editCustomPerms, setEditCustomPerms] = useState<UserCustomPermissions>({});
   const [savingUserEdit, setSavingUserEdit] = useState(false);
 
+  // Self-service credential update & admin reset state
+  const [selfCurrentPassword, setSelfCurrentPassword] = useState('');
+  const [selfNewUsername, setSelfNewUsername] = useState('');
+  const [selfNewPassword, setSelfNewPassword] = useState('');
+  const [selfNewPin, setSelfNewPin] = useState('');
+  const [selfUpdating, setSelfUpdating] = useState(false);
+
+  const [resetCredModalOpen, setResetCredModalOpen] = useState(false);
+  const [resetCurrentPassword, setResetCurrentPassword] = useState('');
+  const [resetConfirmPhrase, setResetConfirmPhrase] = useState('');
+  const [resettingCredentials, setResettingCredentials] = useState(false);
+
   // Add region state
   const [newRegionName, setNewRegionName] = useState('');
   const [newRegionCode, setNewRegionCode] = useState('');
@@ -118,8 +145,22 @@ export const SettingsModule: React.FC = () => {
 
   // Progressive disclosure toggles for advanced settings
   const [showAdvancedTokens, setShowAdvancedTokens] = useState(false);
+  const [colorEditorMode, setColorEditorMode] = useState<'light' | 'dark'>('light');
   const [showNavCustomizer, setShowNavCustomizer] = useState(false);
   const [showTaxRules, setShowTaxRules] = useState(false);
+
+  const applyTemplateChoice = (templateId: string, preferredMode?: ThemeMode) => {
+    const nextTokens = applyColorTemplateToTokens(draft.tokens, templateId);
+    setDraft((prev) => ({
+      ...prev,
+      ...(preferredMode ? { themeMode: preferredMode } : {}),
+      tokens: nextTokens,
+    }));
+    updateTokens(nextTokens);
+    if (preferredMode) {
+      setThemeMode(preferredMode);
+    }
+  };
 
   useEffect(() => {
     const prev = prevSettingsRef.current;
@@ -321,9 +362,14 @@ export const SettingsModule: React.FC = () => {
     }
     const reader = new FileReader();
     reader.onload = () => {
+      const check = sanitizeBrandingLogoDataUrl(String(reader.result || ''));
+      if (!check.valid) {
+        notify(check.error, 'error');
+        return;
+      }
       setDraft((prev) => ({
         ...prev,
-        branding: { ...prev.branding, logoDataUrl: String(reader.result || '') },
+        branding: { ...prev.branding, logoDataUrl: check.value },
       }));
     };
     reader.readAsDataURL(file);
@@ -381,7 +427,14 @@ export const SettingsModule: React.FC = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '{}')) as AppSettings;
         if (parsed.branding && parsed.tokens) {
-          setDraft(parsed);
+          const logoCheck = sanitizeBrandingLogoDataUrl(parsed.branding.logoDataUrl);
+          setDraft({
+            ...parsed,
+            branding: {
+              ...parsed.branding,
+              logoDataUrl: logoCheck.valid ? logoCheck.value : '',
+            },
+          });
           notify('Configuration loaded into editor. Click Save Settings to apply.', 'info');
         }
       } catch {
@@ -547,7 +600,7 @@ export const SettingsModule: React.FC = () => {
               <div className="space-y-1.5">
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
                   onChange={handleLogoUpload}
                   className="text-xs text-[var(--pos-text-muted)]"
                 />
@@ -622,13 +675,151 @@ export const SettingsModule: React.FC = () => {
         <div className="space-y-4">
           <Card className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 h-8 w-8 rounded-lg border border-[var(--pos-border)] flex items-center justify-center shrink-0 text-[var(--pos-primary)]">
+                  <Palette className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold">Shop Color Templates (Light &amp; Dark)</h2>
+                  <p className="text-xs text-[var(--pos-text-muted)]">
+                    Pick a curated print-shop color scheme. Every template pairs coordinated light and dark counter surfaces.
+                  </p>
+                </div>
+              </div>
+              <ThemeSwitcher variant="segmented" showLabels />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {SHOP_COLOR_TEMPLATES.map((tpl) => {
+                const isSelectedTemplate = draft.tokens.colorPresetId === tpl.id;
+                const isLightActive = isSelectedTemplate && draft.themeMode === 'light';
+                const isDarkActive = isSelectedTemplate && draft.themeMode === 'dark';
+
+                return (
+                  <div
+                    key={tpl.id}
+                    data-testid={`color-template-${tpl.id}`}
+                    style={{ borderRadius: 'var(--pos-radius)' }}
+                    className={`border p-3 transition-colors flex flex-col justify-between gap-3 ${
+                      isSelectedTemplate
+                        ? 'border-[var(--pos-primary)] bg-[var(--pos-primary)]/5'
+                        : 'border-[var(--pos-border)] bg-[var(--pos-surface)] hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[var(--pos-text)] truncate">
+                            {tpl.name}
+                          </div>
+                          <div className="text-[11px] text-[var(--pos-text-muted)] line-clamp-2 mt-0.5">
+                            {tpl.shopStyle}
+                          </div>
+                        </div>
+                        {isSelectedTemplate && (
+                          <span
+                            aria-label={`${tpl.name} selected`}
+                            className="h-5 w-5 rounded-md bg-[var(--pos-primary)] text-white flex items-center justify-center shrink-0"
+                          >
+                            <Check className="w-3 h-3" />
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Dual Light & Dark miniature terminal preview */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { mode: 'light', label: 'Light', palette: tpl.light },
+                            { mode: 'dark', label: 'Dark', palette: tpl.dark },
+                          ] as const
+                        ).map((variant) => (
+                          <div
+                            key={variant.mode}
+                            style={{
+                              backgroundColor: variant.palette.appBackground,
+                              borderColor: variant.palette.border,
+                            }}
+                            className="rounded-md border p-1.5 flex items-center gap-1.5"
+                          >
+                            <span
+                              style={{ backgroundColor: variant.palette.navBackground }}
+                              className="w-2.5 h-6 rounded-xs shrink-0"
+                              aria-hidden="true"
+                            />
+                            <div
+                              style={{
+                                backgroundColor: variant.palette.surface,
+                                borderColor: variant.palette.border,
+                              }}
+                              className="flex-1 h-6 rounded-xs border px-1.5 flex items-center justify-between gap-1 min-w-0"
+                            >
+                              <span
+                                style={{ color: variant.palette.primaryText }}
+                                className="text-[10px] font-medium truncate"
+                              >
+                                {variant.label}
+                              </span>
+                              <span
+                                style={{ backgroundColor: variant.palette.primary }}
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                aria-hidden="true"
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--pos-border)]">
+                      <button
+                        type="button"
+                        onClick={() => applyTemplateChoice(tpl.id, 'light')}
+                        aria-label={`Apply ${tpl.name} Light`}
+                        aria-pressed={isLightActive}
+                        className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer ${
+                          isLightActive
+                            ? 'border-[var(--pos-primary)] bg-[var(--pos-primary)] text-white'
+                            : 'border-[var(--pos-border)] text-[var(--pos-text)] hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Sun className="w-3 h-3 shrink-0" />
+                        <span>Light</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyTemplateChoice(tpl.id, 'dark')}
+                        aria-label={`Apply ${tpl.name} Dark`}
+                        aria-pressed={isDarkActive}
+                        className={`h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer ${
+                          isDarkActive
+                            ? 'border-[var(--pos-primary)] bg-[var(--pos-primary)] text-white'
+                            : 'border-[var(--pos-border)] text-[var(--pos-text)] hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Moon className="w-3 h-3 shrink-0" />
+                        <span>Dark</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold">Display &amp; Startup Preferences</h2>
                 <p className="text-xs text-[var(--pos-text-muted)]">
                   Choose light or dark theme, button spacing, and the default opening screen
                 </p>
               </div>
-              <ThemeSwitcher variant="segmented" showLabels />
+              {canConfigure && (
+                <span className="text-[11px] text-[var(--pos-text-muted)]">
+                  Click <strong className="text-[var(--pos-text)]">Save Changes</strong> above to sync theme settings to the store database.
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <Select
@@ -690,35 +881,96 @@ export const SettingsModule: React.FC = () => {
 
               {showAdvancedTokens && (
                 <div className="mt-3.5 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--pos-text-muted)]">
+                      Fine-tune colors for each appearance variant:
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Color palette variant to customize"
+                      className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-[var(--pos-border)] bg-[var(--pos-bg)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setColorEditorMode('light')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          colorEditorMode === 'light'
+                            ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                            : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                        }`}
+                      >
+                        <Sun className="w-3 h-3" />
+                        Light Palette
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setColorEditorMode('dark')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          colorEditorMode === 'dark'
+                            ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                            : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                        }`}
+                      >
+                        <Moon className="w-3 h-3" />
+                        Dark Palette
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     {(
                       [
-                        { key: 'primary', label: 'Primary' },
-                        { key: 'navBackground', label: 'Navigation' },
-                        { key: 'appBackground', label: 'Background' },
-                        { key: 'surface', label: 'Surface' },
+                        { key: 'primary', label: 'Primary Accent' },
+                        { key: 'navBackground', label: 'Navigation Rail' },
+                        { key: 'appBackground', label: 'App Canvas' },
+                        { key: 'surface', label: 'Card Surface' },
                       ] as const
-                    ).map((c) => (
-                      <div key={c.key}>
-                        <label className="block text-xs font-medium text-[var(--pos-text-muted)] mb-1">
-                          {c.label}
-                        </label>
-                        <div className="flex items-center gap-2 border border-[var(--pos-border)] rounded-lg px-2 py-1.5">
-                          <input
-                            type="color"
-                            value={draft.tokens[c.key]}
-                            onChange={(e) =>
-                              setDraft({
-                                ...draft,
-                                tokens: { ...draft.tokens, [c.key]: e.target.value },
-                              })
-                            }
-                            className="h-6 w-6 rounded cursor-pointer border-0 bg-transparent"
-                          />
-                          <span className="text-[11px] font-mono-num">{draft.tokens[c.key]}</span>
+                    ).map((c) => {
+                      const activePalette = resolvePaletteForMode(
+                        draft.tokens,
+                        colorEditorMode === 'dark',
+                      );
+                      const currentHex = activePalette[c.key];
+                      return (
+                        <div key={c.key}>
+                          <label className="block text-xs font-medium text-[var(--pos-text-muted)] mb-1">
+                            {c.label}
+                          </label>
+                          <div className="flex items-center gap-2 border border-[var(--pos-border)] rounded-lg px-2 py-1.5">
+                            <input
+                              type="color"
+                              value={currentHex}
+                              onChange={(e) => {
+                                const nextHex = e.target.value;
+                                if (colorEditorMode === 'light') {
+                                  const nextTokens = {
+                                    ...draft.tokens,
+                                    colorPresetId: 'custom',
+                                    [c.key]: nextHex,
+                                  };
+                                  setDraft({ ...draft, tokens: nextTokens });
+                                  updateTokens(nextTokens);
+                                } else {
+                                  const baseDark = resolvePaletteForMode(draft.tokens, true);
+                                  const nextTokens = {
+                                    ...draft.tokens,
+                                    colorPresetId: 'custom',
+                                    darkTokens: {
+                                      ...baseDark,
+                                      [c.key]: nextHex,
+                                    },
+                                  };
+                                  setDraft({ ...draft, tokens: nextTokens });
+                                  updateTokens(nextTokens);
+                                }
+                              }}
+                              className="h-6 w-6 rounded cursor-pointer border-0 bg-transparent"
+                            />
+                            <span className="text-[11px] font-mono-num">{currentHex}</span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1270,6 +1522,99 @@ export const SettingsModule: React.FC = () => {
 
       {tab === 'users' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Card className="lg:col-span-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[var(--pos-primary)]" />
+                <div>
+                  <h2 className="text-sm font-semibold">My Login &amp; Security</h2>
+                  <p className="text-xs text-[var(--pos-text-muted)]">
+                    Signed in as @{session?.user.username || 'staff'} ({session?.user.role || 'staff'}) — update your username, password, or terminal PIN.
+                  </p>
+                </div>
+              </div>
+              {session?.user.role === 'admin' && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    setResetCurrentPassword('');
+                    setResetConfirmPhrase('');
+                    setResetCredModalOpen(true);
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset All Store Logins
+                </Button>
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!selfNewUsername.trim() && !selfNewPassword && !selfNewPin) {
+                  notify('Enter a new username, password, or PIN to update.', 'info');
+                  return;
+                }
+                setSelfUpdating(true);
+                try {
+                  await changeOwnCredentials({
+                    currentPassword: selfCurrentPassword,
+                    ...(selfNewUsername.trim() ? { newUsername: selfNewUsername.trim() } : {}),
+                    ...(selfNewPassword ? { newPassword: selfNewPassword } : {}),
+                    ...(selfNewPin ? { newPin: selfNewPin } : {}),
+                  });
+                  setSelfCurrentPassword('');
+                  setSelfNewUsername('');
+                  setSelfNewPassword('');
+                  setSelfNewPin('');
+                } catch (err) {
+                  notify(
+                    err instanceof Error ? err.message : 'Unable to update credentials.',
+                    'error',
+                  );
+                } finally {
+                  setSelfUpdating(false);
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end pt-1"
+            >
+              <Input
+                label="Current Password"
+                type="password"
+                placeholder="Required to confirm"
+                value={selfCurrentPassword}
+                onChange={(e) => setSelfCurrentPassword(e.target.value)}
+                required
+              />
+              <Input
+                label="New Username (Optional)"
+                placeholder={session?.user.username || 'admin'}
+                value={selfNewUsername}
+                onChange={(e) => setSelfNewUsername(e.target.value)}
+              />
+              <Input
+                label="New Password (Optional)"
+                type="password"
+                placeholder="6+ characters"
+                value={selfNewPassword}
+                onChange={(e) => setSelfNewPassword(e.target.value)}
+              />
+              <Input
+                label="New PIN (Optional, 4–6 digits)"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="Leave blank to keep"
+                value={selfNewPin}
+                onChange={(e) => setSelfNewPin(e.target.value.replace(/\D/g, ''))}
+              />
+              <Button type="submit" loading={selfUpdating} className="w-full">
+                Update My Login
+              </Button>
+            </form>
+          </Card>
+
           <Card className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">Staff Accounts & Terminal PINs</h2>
@@ -1798,6 +2143,72 @@ export const SettingsModule: React.FC = () => {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Admin Credential Reset Confirmation Modal */}
+      <Modal
+        open={resetCredModalOpen}
+        onClose={() => setResetCredModalOpen(false)}
+        title="Reset Store Login Credentials"
+        subtitle="Returns this store terminal to First-Run Setup without deleting catalog, inventory, or sales data."
+        maxWidth="sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setResettingCredentials(true);
+            try {
+              await resetAllCredentials({
+                currentPassword: resetCurrentPassword,
+                confirmPhrase: resetConfirmPhrase,
+              });
+              setResetCredModalOpen(false);
+            } catch (err) {
+              notify(
+                err instanceof Error ? err.message : 'Unable to reset login credentials.',
+                'error',
+              );
+            } finally {
+              setResettingCredentials(false);
+            }
+          }}
+          className="space-y-3.5"
+        >
+          <p className="text-xs text-[var(--pos-text-muted)] leading-relaxed">
+            All user accounts and active login sessions will be cleared, signing out every terminal so a fresh administrator account and PIN can be claimed on startup.
+          </p>
+          <Input
+            label="Current Admin Password"
+            type="password"
+            value={resetCurrentPassword}
+            onChange={(e) => setResetCurrentPassword(e.target.value)}
+            required
+          />
+          <Input
+            label='Type "RESET" to confirm'
+            placeholder="RESET"
+            value={resetConfirmPhrase}
+            onChange={(e) => setResetConfirmPhrase(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setResetCredModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              loading={resettingCredentials}
+              disabled={resetConfirmPhrase.trim() !== 'RESET' || !resetCurrentPassword}
+            >
+              Reset Credentials &amp; Sign Out
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

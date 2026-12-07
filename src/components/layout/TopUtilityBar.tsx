@@ -89,7 +89,7 @@ export const TopUtilityBar: React.FC<TopUtilityBarProps> = ({
         {layoutTier === 'mobile' && (
           <div
             style={{
-              backgroundColor: settings.tokens.primary,
+              backgroundColor: 'var(--pos-primary)',
               borderRadius: 'var(--pos-radius)',
             }}
             className="h-8 w-8 flex items-center justify-center text-white shrink-0 overflow-hidden"

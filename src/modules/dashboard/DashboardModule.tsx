@@ -20,6 +20,8 @@ import { Button, Card, StatusIndicator } from '../../components/ui/Primitives.ts
 import { BreakdownBarList } from '../../components/ui/Charts.tsx';
 import { SalesOverviewDashboard } from '../../components/finance/SalesOverviewDashboard.tsx';
 import { InventorySupplierChart } from '../../components/dashboard/InventorySupplierChart.tsx';
+import { DailySalesSummaryChart } from '../../components/dashboard/DailySalesSummaryChart.tsx';
+import { BelowReorderInventoryWidget } from '../../components/dashboard/BelowReorderInventoryWidget.tsx';
 import { DataTable } from '../../components/ui/DataTable.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
 import { ReceiptModal } from '../receipts/ReceiptModal.tsx';
@@ -338,6 +340,81 @@ export const DashboardModule: React.FC = () => {
                 </div>
               </Card>
             </div>
+          );
+        }
+
+        if (widget.id === 'daily_sales_7d' || widget.id === 'reorder_watchlist') {
+          const salesIdx = widgets.findIndex((w) => w.id === 'daily_sales_7d' && w.visible);
+          const reorderIdx = widgets.findIndex((w) => w.id === 'reorder_watchlist' && w.visible);
+          const bothVisible = salesIdx !== -1 && reorderIdx !== -1;
+
+          if (bothVisible) {
+            const firstId = salesIdx <= reorderIdx ? 'daily_sales_7d' : 'reorder_watchlist';
+            if (widget.id !== firstId) return null;
+
+            const salesNode = (
+              <DailySalesSummaryChart
+                key="daily_sales_7d"
+                transactions={transactions}
+                expenses={expenses}
+                taxCurrency={taxCurr}
+                canViewAnalytics={canViewAnalytics}
+                onOpenPos={() => setActiveModule('pos')}
+                className="lg:col-span-7"
+              />
+            );
+            const reorderNode = (
+              <BelowReorderInventoryWidget
+                key="reorder_watchlist"
+                items={inventory}
+                canModifyInventory={canModifyInventory}
+                onInspectStock={() => setActiveModule('inventory')}
+                onGenerateReorder={(scope) => openReorderRequestModal(scope)}
+                className="lg:col-span-5"
+              />
+            );
+
+            return (
+              <div
+                key="executive-sales-reorder-row"
+                className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch"
+              >
+                {firstId === 'daily_sales_7d' ? (
+                  <>
+                    {salesNode}
+                    {reorderNode}
+                  </>
+                ) : (
+                  <>
+                    {reorderNode}
+                    {salesNode}
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (widget.id === 'daily_sales_7d') {
+            return (
+              <DailySalesSummaryChart
+                key={widget.id}
+                transactions={transactions}
+                expenses={expenses}
+                taxCurrency={taxCurr}
+                canViewAnalytics={canViewAnalytics}
+                onOpenPos={() => setActiveModule('pos')}
+              />
+            );
+          }
+
+          return (
+            <BelowReorderInventoryWidget
+              key={widget.id}
+              items={inventory}
+              canModifyInventory={canModifyInventory}
+              onInspectStock={() => setActiveModule('inventory')}
+              onGenerateReorder={(scope) => openReorderRequestModal(scope)}
+            />
           );
         }
 

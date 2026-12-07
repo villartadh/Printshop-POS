@@ -286,8 +286,12 @@ export function canAccessModule(
       );
     case 'devices':
     case 'sync-manager':
-    case 'api-docs':
       return true;
+    case 'api-docs':
+      return (
+        hasPermission(user, settings, 'manage_settings') ||
+        hasPermission(user, settings, 'manage_users')
+      );
     default:
       return true;
   }

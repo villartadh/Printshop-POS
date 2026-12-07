@@ -156,6 +156,7 @@ export const PrintableLoyaltyCardModal: React.FC<PrintableLoyaltyCardModalProps>
 <html>
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline';" />
   <title>Loyalty Card — ${escapeHtml(activeCustomer.name)}</title>
   <style>
     * { box-sizing: border-box; }

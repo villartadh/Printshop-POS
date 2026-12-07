@@ -41,17 +41,30 @@ function createMainWindow(startUrl) {
   });
 
   const startOrigin = new URL(startUrl).origin;
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    try {
+      const target = new URL(navigationUrl);
+      if (target.origin !== startOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const target = new URL(url);
-      if (/^https?:$/i.test(target.protocol) && target.origin !== startOrigin) {
-        void shell.openExternal(url);
-        return { action: 'deny' };
+      if (target.origin === startOrigin) {
+        return { action: 'allow' };
       }
+      if (/^https?:$/i.test(target.protocol)) {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
     } catch {
       return { action: 'deny' };
     }
-    return { action: 'allow' };
   });
 
   void win.loadURL(startUrl);

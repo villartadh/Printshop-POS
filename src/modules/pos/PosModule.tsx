@@ -1275,20 +1275,20 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                     type="button"
                     onClick={() => handleQuickAddService(srv)}
                     style={{ borderRadius: 'var(--pos-radius)' }}
-                    className="group text-left bg-[var(--pos-surface)] border border-[var(--pos-border)] hover:border-[var(--pos-primary)] p-3 transition-colors flex flex-col justify-between gap-2.5 cursor-pointer"
+                    className="group text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 hover:border-[var(--pos-primary)] dark:hover:border-[var(--pos-primary)] p-3 transition-colors flex flex-col justify-between gap-2.5 cursor-pointer"
                   >
-                    <div className="w-full h-14 rounded-lg bg-[var(--pos-primary)]/10 text-[var(--pos-primary)] flex items-center justify-center relative">
+                    <div className="w-full h-14 rounded-lg bg-[var(--pos-primary)]/10 dark:bg-[var(--pos-primary)]/12 text-[var(--pos-primary)] flex items-center justify-center relative">
                       <ServiceIcon name={srv.iconName} className="w-6 h-6" />
                       {srv.isFavorite && (
                         <Star className="w-3.5 h-3.5 absolute top-2 right-2 fill-current opacity-70" />
                       )}
                     </div>
                     <div className="min-w-0 w-full">
-                      <div className="text-sm font-semibold text-[var(--pos-text)] truncate">
+                      <div className="text-sm font-semibold text-[var(--pos-text)] dark:text-slate-900 truncate">
                         {srv.name}
                       </div>
                       {settings.posLayout.showCategoryOnCard && (
-                        <div className="text-[11px] text-[var(--pos-text-muted)] truncate mt-0.5">
+                        <div className="text-[11px] text-[var(--pos-text-muted)] dark:text-slate-600 truncate mt-0.5">
                           {catName} · {srv.sku}
                         </div>
                       )}
@@ -1316,17 +1316,17 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
                   type="button"
                   onClick={() => handleQuickAddService(srv)}
                   style={{ borderRadius: 'var(--pos-radius)' }}
-                  className="w-full text-left bg-[var(--pos-surface)] border border-[var(--pos-border)] hover:border-[var(--pos-primary)] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
+                  className="w-full text-left bg-[var(--pos-surface)] dark:bg-[#F8FAFC] dark:hover:bg-white border border-[var(--pos-border)] dark:border-slate-300 hover:border-[var(--pos-primary)] dark:hover:border-[var(--pos-primary)] px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-9 w-9 rounded-lg bg-[var(--pos-primary)]/10 text-[var(--pos-primary)] flex items-center justify-center shrink-0">
+                    <div className="h-9 w-9 rounded-lg bg-[var(--pos-primary)]/10 dark:bg-[var(--pos-primary)]/12 text-[var(--pos-primary)] flex items-center justify-center shrink-0">
                       <ServiceIcon name={srv.iconName} className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[var(--pos-text)] truncate">
+                      <div className="text-sm font-semibold text-[var(--pos-text)] dark:text-slate-900 truncate">
                         {srv.name}
                       </div>
-                      <div className="text-xs text-[var(--pos-text-muted)] truncate">
+                      <div className="text-xs text-[var(--pos-text-muted)] dark:text-slate-600 truncate">
                         {srv.sku} · {srv.description || srv.pricingMethod.replace(/_/g, ' ')}
                       </div>
                     </div>

@@ -31,6 +31,7 @@ import {
   calculateOrderTotals,
   roundAmount,
 } from '../../shared/pricingEngine.ts';
+import { isSafeEntityId } from '../../shared/security.ts';
 import type {
   CartItem,
   Customer,
@@ -41,12 +42,30 @@ import type {
   ServiceCategory,
   TaxAndCurrencyConfig,
   Transaction,
+  UserAccount,
 } from '../../shared/types.ts';
 
 export const posRouter = express.Router();
 
 const ALLOWED_TRANSACTION_TYPES = new Set(['sale', 'quotation', 'held']);
 const ALLOWED_PAYMENT_STATUSES = new Set(['paid', 'partial', 'unpaid', 'voided', 'refunded']);
+const ALLOWED_CUSTOMER_GROUPS = new Set<CustomerGroup>([
+  'regular',
+  'vip',
+  'corporate',
+  'student',
+  'reseller',
+]);
+const ALLOWED_EXPENSE_CATEGORIES = new Set<ExpenseRecord['category']>([
+  'electricity',
+  'ink_toner',
+  'printing_materials',
+  'maintenance',
+  'equipment',
+  'labor',
+  'rent',
+  'other',
+]);
 const ALLOWED_PRODUCTION_STATUSES = new Set([
   'quotation',
   'awaiting_approval',
@@ -80,6 +99,7 @@ export function applyTransactionCreation(
   payload: Transaction,
   actorId: string,
   actorName: string,
+  actorUser?: UserAccount,
 ): { transaction: Transaction; duplicate: boolean } {
   if (!payload || typeof payload !== 'object') {
     throw new HttpError(400, 'Transaction payload is required.');
@@ -159,14 +179,25 @@ export function applyTransactionCreation(
   );
   const hasPayments = safePayments.length > 0;
 
-  const txId = (typeof payload.id === 'string' && payload.id.trim()) || genId('txn');
+  const rawTxId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : '';
+  if (rawTxId && !isSafeEntityId(rawTxId)) {
+    throw new HttpError(400, 'Invalid transaction ID format.');
+  }
+  const txId = rawTxId || genId('txn');
   const receiptNumber =
     (typeof payload.receiptNumber === 'string' && payload.receiptNumber.trim()) ||
     `${payload.type === 'quotation' ? 'QT' : payload.type === 'held' ? 'HLD' : 'OR'}-${new Date()
       .toISOString()
       .slice(2, 10)
       .replace(/-/g, '')}-${Math.floor(100000 + Math.random() * 900000)}`;
-  const now = (typeof payload.createdAt === 'string' && payload.createdAt.trim()) || new Date().toISOString();
+  let now = new Date().toISOString();
+  if (typeof payload.createdAt === 'string' && payload.createdAt.trim()) {
+    const parsedCreatedMs = Date.parse(payload.createdAt.trim());
+    if (!Number.isFinite(parsedCreatedMs)) {
+      throw new HttpError(400, 'Invalid transaction createdAt timestamp.');
+    }
+    now = new Date(parsedCreatedMs).toISOString();
+  }
 
   const requestedCustomerId =
     optionalString(payload.customerId, 120) ||
@@ -285,12 +316,34 @@ export function applyTransactionCreation(
     };
   });
 
-  const dbServices = (
-    db.prepare('SELECT id, category_id FROM services').all() as Array<{
-      id: string;
-      category_id: string;
-    }>
-  ).map((r) => ({ id: r.id, categoryId: r.category_id }) as PrintService);
+  const dbServiceRows = db
+    .prepare('SELECT id, category_id, consumables_json FROM services')
+    .all() as Array<{
+    id: string;
+    category_id: string;
+    consumables_json: string;
+  }>;
+  const serviceConsumablesById = new Map<string, CartItem['consumables']>();
+  const dbServices = dbServiceRows.map((r) => {
+    const parsedConsumables = parseJsonSafe<CartItem['consumables']>(r.consumables_json, []);
+    serviceConsumablesById.set(
+      r.id,
+      Array.isArray(parsedConsumables) ? parsedConsumables : [],
+    );
+    return { id: r.id, categoryId: r.category_id } as PrintService;
+  });
+
+  // Restore catalog service consumable bindings server-side so tampered clients cannot skip stock deductions.
+  const securedItems: CartItem[] = normalizedItems.map((item) => {
+    if (!item.isCustomItem && typeof item.serviceId === 'string') {
+      const catalogConsumables = serviceConsumablesById.get(item.serviceId);
+      if (catalogConsumables && catalogConsumables.length > 0) {
+        return { ...item, consumables: catalogConsumables };
+      }
+    }
+    return item;
+  });
+
   const dbCategories = (
     db.prepare('SELECT id, name, sort_order FROM categories').all() as Array<{
       id: string;
@@ -300,7 +353,7 @@ export function applyTransactionCreation(
   ).map((r) => ({ id: r.id, name: r.name, sortOrder: r.sort_order }) as ServiceCategory);
 
   const serverOrderTotals = calculateOrderTotals(
-    normalizedItems,
+    securedItems,
     orderDiscountType,
     orderDiscountValue,
     taxCurrency,
@@ -383,6 +436,21 @@ export function applyTransactionCreation(
       hasCustomer: Boolean(resolvedCustomerId),
     });
 
+    if (payload.shiftId) {
+      const targetShift = db
+        .prepare('SELECT id, cashier_id, status FROM cashier_shifts WHERE id = ?')
+        .get(payload.shiftId) as { id: string; cashier_id: string; status: string } | undefined;
+      if (targetShift && targetShift.status === 'open' && targetShift.cashier_id !== actorId) {
+        const isPrivileged =
+          actorUser?.role === 'admin' ||
+          actorUser?.role === 'manager' ||
+          userHasPermission(actorUser, 'manage_users');
+        if (!isPrivileged) {
+          throw new HttpError(403, 'Cannot record transactions under another cashier’s open shift.');
+        }
+      }
+    }
+
     db.prepare(`
       INSERT INTO transactions (
         id, receipt_number, client_mutation_id, type, customer_id, customer_name,
@@ -403,10 +471,10 @@ export function applyTransactionCreation(
       loyaltyPointsEarned,
       loyaltyPointsRedeemed,
       loyaltyDiscountAmount,
-      payload.cashierId || actorId,
-      optionalString(payload.cashierName, 120, actorName) || actorName,
+      actorId,
+      actorName,
       payload.shiftId || null,
-      JSON.stringify(normalizedItems),
+      JSON.stringify(securedItems),
       subtotal,
       itemDiscountsTotal,
       orderDiscountType,
@@ -428,7 +496,7 @@ export function applyTransactionCreation(
     );
 
     if (payload.type === 'sale') {
-      const items = normalizedItems;
+      const items = securedItems;
 
       const deductedInventoryIds = new Set<string>();
       for (const item of items) {
@@ -637,7 +705,12 @@ posRouter.post(
         requiredPermission: 'apply_discounts',
       });
     }
-    const result = applyTransactionCreation(payload, req.authUser!.id, req.authUser!.fullName);
+    const result = applyTransactionCreation(
+      payload,
+      req.authUser!.id,
+      req.authUser!.fullName,
+      req.authUser,
+    );
     return res.status(result.duplicate ? 200 : 201).json(result);
   },
 );
@@ -1089,7 +1162,11 @@ posRouter.post(
   const phone = optionalString(c.phone, 60);
   const email = optionalString(c.email, 140);
   const address = optionalString(c.address, 240);
-  const group = c.group || 'regular';
+  const rawGroup = c.group ? String(c.group).trim() : 'regular';
+  if (!ALLOWED_CUSTOMER_GROUPS.has(rawGroup as CustomerGroup)) {
+    return res.status(400).json({ error: 'Invalid customer group.' });
+  }
+  const group = rawGroup as CustomerGroup;
   const notes = optionalString(c.notes, 600);
 
   db.prepare(`
@@ -1191,7 +1268,11 @@ posRouter.post(
   const id = genId('exp');
   const now = new Date().toISOString();
   const expenseDate = optionalString(e.expenseDate, 32, now.slice(0, 10)) || now.slice(0, 10);
-  const category = e.category || 'other';
+  const rawCategory = e.category ? String(e.category).trim() : 'other';
+  if (!ALLOWED_EXPENSE_CATEGORIES.has(rawCategory as ExpenseRecord['category'])) {
+    return res.status(400).json({ error: 'Invalid expense category.' });
+  }
+  const category = rawCategory as ExpenseRecord['category'];
   const vendor = optionalString(e.vendor, 140);
 
   db.prepare(`
@@ -1321,6 +1402,14 @@ posRouter.post(
     | undefined;
   if (!shift) return res.status(404).json({ error: 'Open shift not found.' });
 
+  const canManageOtherShifts =
+    req.authUser!.role === 'admin' ||
+    req.authUser!.role === 'manager' ||
+    userHasPermission(req.authUser, 'manage_users');
+  if (String(shift.cashier_id) !== req.authUser!.id && !canManageOtherShifts) {
+    return res.status(403).json({ error: 'You can only record cash movements on your own open shift.' });
+  }
+
   const movements = parseJsonSafe<Array<Record<string, unknown>>>(shift.cash_movements_json as string, []);
   movements.push({
     id: genId('cm'),
@@ -1355,6 +1444,14 @@ posRouter.post(
     | Record<string, unknown>
     | undefined;
   if (!shift) return res.status(404).json({ error: 'Open shift not found.' });
+
+  const canManageOtherShifts =
+    req.authUser!.role === 'admin' ||
+    req.authUser!.role === 'manager' ||
+    userHasPermission(req.authUser, 'manage_users');
+  if (String(shift.cashier_id) !== req.authUser!.id && !canManageOtherShifts) {
+    return res.status(403).json({ error: 'You can only close your own open shift.' });
+  }
 
   const expected = Number(shift.expected_cash) || 0;
   const discrepancy = Number((actualCash - expected).toFixed(2));

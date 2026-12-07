@@ -4,6 +4,7 @@ import { db, writeAuditLog } from '../db.ts';
 import { requireAuth, requirePermission, type AuthenticatedRequest } from '../auth.ts';
 import { HttpError, parseFiniteNumber } from '../httpUtils.ts';
 import { applyInventoryAdjustment } from './inventoryRoutes.ts';
+import { verifyFileSignatureMatchesMime } from '../../shared/security.ts';
 import {
   ALLOWED_SUPPLIER_DOC_MIMES,
   ALLOWED_SUPPLIER_DOC_TYPES,
@@ -110,6 +111,11 @@ supplierRouter.post(
     if (buffer.length > MAX_SUPPLIER_DOC_BYTES) {
       return res.status(413).json({
         error: 'File exceeds the 3 MB attachment size limit.',
+      });
+    }
+    if (!verifyFileSignatureMatchesMime(mimeType, buffer)) {
+      return res.status(400).json({
+        error: 'Uploaded file signature does not match its declared file type.',
       });
     }
 

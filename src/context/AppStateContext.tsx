@@ -9,6 +9,12 @@ import React, {
   useState,
 } from 'react';
 import { DEFAULT_MODULE_ORDER, DEFAULT_SETTINGS } from '../shared/defaults.ts';
+import {
+  DEFAULT_DARK_PALETTE,
+  getColorTemplateById,
+  sanitizeThemePaletteColors,
+} from '../shared/colorTemplates.ts';
+import { sanitizeHexColor } from '../shared/security.ts';
 import { mergeRolePermissions } from '../shared/permissions.ts';
 import type {
   AppSettings,
@@ -66,16 +72,37 @@ export function mergeSettingsWithDefaults(
           : Boolean(DEFAULT_SETTINGS.shellPreferences?.sidebarCollapsed),
     },
     tokens: (() => {
+      const rawTokens =
+        raw.tokens && typeof raw.tokens === 'object' ? (raw.tokens as Partial<DesignTokens>) : {};
       const merged = {
         ...DEFAULT_SETTINGS.tokens,
-        ...(raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}),
+        ...rawTokens,
       };
+      const lightColors = sanitizeThemePaletteColors(merged, DEFAULT_SETTINGS.tokens);
+      const presetId =
+        typeof rawTokens.colorPresetId === 'string' && getColorTemplateById(rawTokens.colorPresetId)
+          ? rawTokens.colorPresetId
+          : rawTokens.colorPresetId === 'custom'
+            ? 'custom'
+            : DEFAULT_SETTINGS.tokens.colorPresetId;
+      const preset = getColorTemplateById(presetId);
+      const darkTokens =
+        rawTokens.darkTokens && typeof rawTokens.darkTokens === 'object'
+          ? sanitizeThemePaletteColors(
+              rawTokens.darkTokens,
+              preset?.dark ?? DEFAULT_DARK_PALETTE,
+            )
+          : undefined;
       const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
         const n = Number(v);
         return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
       };
       return {
         ...merged,
+        ...lightColors,
+        success: sanitizeHexColor(merged.success, DEFAULT_SETTINGS.tokens.success),
+        warning: sanitizeHexColor(merged.warning, DEFAULT_SETTINGS.tokens.warning),
+        error: sanitizeHexColor(merged.error, DEFAULT_SETTINGS.tokens.error),
         borderRadiusPx: clampNum(
           merged.borderRadiusPx,
           0,
@@ -94,6 +121,8 @@ export function mergeSettingsWithDefaults(
           1.25,
           DEFAULT_SETTINGS.tokens.fontSizeScale,
         ),
+        colorPresetId: presetId,
+        ...(darkTokens ? { darkTokens } : {}),
       };
     })(),
     branding: (() => {
@@ -119,10 +148,16 @@ export function mergeSettingsWithDefaults(
           ? raw.dashboardWidgets.map((w) => ({ ...w }))
           : DEFAULT_SETTINGS.dashboardWidgets.map((w) => ({ ...w }));
       const existingIds = new Set(base.map((w) => w.id));
+      let addedMissing = false;
       for (const defWidget of DEFAULT_SETTINGS.dashboardWidgets) {
         if (!existingIds.has(defWidget.id)) {
-          base.push({ ...defWidget, order: base.length });
+          const insertIdx = Math.min(defWidget.order, base.length);
+          base.splice(insertIdx, 0, { ...defWidget });
+          addedMissing = true;
         }
+      }
+      if (addedMissing) {
+        return base.map((w, idx) => ({ ...w, order: idx }));
       }
       return base;
     })(),
@@ -210,9 +245,6 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
   root.setAttribute('data-density', density);
   root.style.colorScheme = shouldBeDark ? 'dark' : 'light';
 
-  root.style.setProperty('--pos-primary', tokens.primary);
-  root.style.setProperty('--pos-primary-hover', tokens.primaryHover);
-  root.style.setProperty('--pos-nav-bg', tokens.navBackground);
   root.style.setProperty('--pos-success', tokens.success);
   root.style.setProperty('--pos-warning', tokens.warning);
   root.style.setProperty('--pos-error', tokens.error);
@@ -224,13 +256,29 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
   );
 
   if (!shouldBeDark) {
+    root.style.setProperty('--pos-primary', tokens.primary);
+    root.style.setProperty('--pos-primary-hover', tokens.primaryHover);
+    root.style.setProperty('--pos-nav-bg', tokens.navBackground);
     root.style.setProperty('--pos-bg', tokens.appBackground);
     root.style.setProperty('--pos-surface', tokens.surface);
     root.style.setProperty('--pos-text', tokens.primaryText);
     root.style.setProperty('--pos-text-muted', tokens.secondaryText);
     root.style.setProperty('--pos-border', tokens.border);
     root.style.setProperty('--pos-info', tokens.info);
+  } else if (tokens.darkTokens) {
+    root.style.setProperty('--pos-primary', tokens.darkTokens.primary);
+    root.style.setProperty('--pos-primary-hover', tokens.darkTokens.primaryHover);
+    root.style.setProperty('--pos-nav-bg', tokens.darkTokens.navBackground);
+    root.style.setProperty('--pos-bg', tokens.darkTokens.appBackground);
+    root.style.setProperty('--pos-surface', tokens.darkTokens.surface);
+    root.style.setProperty('--pos-text', tokens.darkTokens.primaryText);
+    root.style.setProperty('--pos-text-muted', tokens.darkTokens.secondaryText);
+    root.style.setProperty('--pos-border', tokens.darkTokens.border);
+    root.style.setProperty('--pos-info', tokens.darkTokens.info);
   } else {
+    root.style.setProperty('--pos-primary', tokens.primary);
+    root.style.setProperty('--pos-primary-hover', tokens.primaryHover);
+    root.style.setProperty('--pos-nav-bg', tokens.navBackground);
     // Clear light-mode inline overrides so `.dark` CSS rules in index.css take effect cleanly.
     root.style.removeProperty('--pos-bg');
     root.style.removeProperty('--pos-surface');
@@ -242,7 +290,10 @@ export function applySettingsToDocument(settings: AppSettings, systemPrefersDark
 
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
-    metaThemeColor.setAttribute('content', shouldBeDark ? '#111C28' : tokens.primary);
+    metaThemeColor.setAttribute(
+      'content',
+      shouldBeDark ? (tokens.darkTokens?.surface || '#111C28') : tokens.primary,
+    );
   }
 
   document.title = `${branding.appName || 'Printshop POS'} — ${branding.businessName || branding.tagline}`;

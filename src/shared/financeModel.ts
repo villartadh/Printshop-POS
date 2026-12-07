@@ -749,4 +749,77 @@ export function computeSalesOverviewAnalytics(params: {
   };
 }
 
+export interface SevenDaySalesDayPoint extends DailyRevenuePoint {
+  weekday: string;
+  axisLabel: string;
+}
+
+export interface SevenDaySalesSummary {
+  days: SevenDaySalesDayPoint[];
+  totalRevenue: number;
+  totalCashReceived: number;
+  totalOrders: number;
+  activeSalesDays: number;
+  averageDailyRevenue: number;
+  averageOrderValue: number;
+  todayRevenue: number;
+  todayOrders: number;
+  peakDay: SevenDaySalesDayPoint | null;
+  growthPercent: number | null;
+}
+
+/**
+ * Computes a 7-day daily sales summary series (last 7 calendar days inclusive of today)
+ * with weekday labels, zero-filled days, and KPI totals for the main POS dashboard chart.
+ */
+export function computeSevenDaySalesSummary(params: {
+  transactions: Transaction[];
+  expenses?: ExpenseRecord[];
+  nowMs?: number;
+}): SevenDaySalesSummary {
+  const { transactions, expenses = [], nowMs = Date.now() } = params;
+  const series = computeDailyRevenueSeries({
+    transactions,
+    expenses,
+    days: 7,
+    nowMs,
+  });
+
+  const days: SevenDaySalesDayPoint[] = series.days.map((point) => {
+    const utcMs = parseUtcDateKeyMs(point.date);
+    const weekday = Number.isFinite(utcMs)
+      ? new Date(utcMs).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })
+      : point.label;
+    const dayOfMonth = Number.isFinite(utcMs) ? new Date(utcMs).getUTCDate() : '';
+    return {
+      ...point,
+      weekday,
+      axisLabel: dayOfMonth !== '' ? `${weekday} ${dayOfMonth}` : point.label,
+    };
+  });
+
+  const averageOrderValue =
+    series.totalOrders > 0 ? roundCurrency(series.totalRevenue / series.totalOrders) : 0;
+  const todayPoint = days.length > 0 ? days[days.length - 1] : null;
+  const peakDay =
+    series.peakDay
+      ? (days.find((d) => d.date === series.peakDay?.date) ?? null)
+      : null;
+
+  return {
+    days,
+    totalRevenue: series.totalRevenue,
+    totalCashReceived: series.totalCashReceived,
+    totalOrders: series.totalOrders,
+    activeSalesDays: series.activeSalesDays,
+    averageDailyRevenue: series.averageDailyRevenue,
+    averageOrderValue,
+    todayRevenue: todayPoint ? todayPoint.revenue : 0,
+    todayOrders: todayPoint ? todayPoint.orderCount : 0,
+    peakDay,
+    growthPercent: series.growthPercent,
+  };
+}
+
+
 
