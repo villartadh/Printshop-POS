@@ -14,6 +14,7 @@ export const ShiftsModule: React.FC = () => {
     startShift,
     recordCashMovement,
     closeShift,
+    notify,
   } = useApp();
   const taxCurr = settings.taxAndCurrency;
 
@@ -29,7 +30,11 @@ export const ShiftsModule: React.FC = () => {
 
   const handleStart = async (e: React.FormEvent) => {
     e.preventDefault();
-    await startShift(Math.max(0, Number(openingCash) || 0));
+    try {
+      await startShift(Math.max(0, Number(openingCash) || 0));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to open shift.', 'error');
+    }
   };
 
   return (
@@ -245,10 +250,17 @@ export const ShiftsModule: React.FC = () => {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!activeShift) return;
-            await recordCashMovement(activeShift.id, moveType, Number(moveAmount) || 0, moveReason);
-            setMoveAmount('');
-            setMoveReason('');
-            setMovementOpen(false);
+            try {
+              await recordCashMovement(activeShift.id, moveType, Number(moveAmount) || 0, moveReason);
+              setMoveAmount('');
+              setMoveReason('');
+              setMovementOpen(false);
+            } catch (err) {
+              notify(
+                err instanceof Error ? err.message : 'Unable to record drawer cash movement.',
+                'error',
+              );
+            }
           }}
           className="space-y-3"
         >
@@ -297,8 +309,12 @@ export const ShiftsModule: React.FC = () => {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!activeShift) return;
-            await closeShift(activeShift.id, Number(actualCash) || 0, reconciliationNote);
-            setCloseOpen(false);
+            try {
+              await closeShift(activeShift.id, Number(actualCash) || 0, reconciliationNote);
+              setCloseOpen(false);
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Unable to close shift.', 'error');
+            }
           }}
           className="space-y-3"
         >

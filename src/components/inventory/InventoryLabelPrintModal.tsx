@@ -21,6 +21,7 @@ import {
   type QrPayloadMode,
 } from '../../shared/inventoryQrLabel.ts';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
+import { escapeHtml } from '../../shared/escapeHtml.ts';
 import { Button, Select } from '../ui/Primitives.tsx';
 import { EmptyState, Modal } from '../ui/Overlays.tsx';
 import { QrCodeSvg } from '../ui/QrCodeSvg.tsx';
@@ -202,7 +203,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
     }> = [];
     for (const item of sourcePool) {
       const copies = Math.max(0, Math.min(99, copiesById[item.id] ?? 0));
-      const barcodeValue = resolveBarcodeValue(item);
+      const barcodeValue = resolveInventoryLabelCode(item, barcodeSource);
       const qrValue = buildInventoryQrPayload(item, {
         mode: qrPayloadMode,
         source: barcodeSource,
@@ -249,7 +250,7 @@ export const InventoryLabelPrintModal: React.FC<InventoryLabelPrintModalProps> =
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${docTitle}</title>
+  <title>${escapeHtml(docTitle)}</title>
   <style>
     * { box-sizing: border-box; }
     body {

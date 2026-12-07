@@ -213,6 +213,7 @@ supplierRouter.get('/supplier-documents/:id/file', requireAuth, (req, res) => {
   const safeName = sanitizeDownloadFilename(String(row.file_name || 'document'));
   const forceDownload = req.query.download === '1';
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none';");
   res.setHeader('Content-Type', mimeType);
   res.setHeader(
     'Content-Disposition',

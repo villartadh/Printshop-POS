@@ -5,7 +5,7 @@ import type {
 import type {
   OfflineMutation,
   Transaction,
-  TransactionPaymentStatus,
+  PaymentStatus,
 } from './types.ts';
 
 export type OfflineSyncFilter = 'all' | 'pending' | 'conflicts';
@@ -21,7 +21,7 @@ export interface OfflineMutationSummary {
   subtitle: string;
   receiptNumber: string | null;
   customerName: string | null;
-  paymentStatus: TransactionPaymentStatus | null;
+  paymentStatus: PaymentStatus | null;
   itemCount: number | null;
   amount: number | null;
   createdAt: string;
@@ -41,7 +41,7 @@ export interface MutationEditDraft {
   receiptNumber?: string;
   useWalkInCustomer?: boolean;
   resetLoyaltyRedemption?: boolean;
-  paymentStatus?: TransactionPaymentStatus;
+  paymentStatus?: PaymentStatus;
   totalAmount?: number;
   amountPaid?: number;
   notes?: string;

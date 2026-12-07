@@ -55,7 +55,7 @@ import {
   validateInventoryItemInput,
   validateStockMovementInput,
 } from '../shared/inventoryModel.ts';
-import { apiRequest, getDeviceDescriptor, setMemoryToken } from '../services/apiClient.ts';
+import { apiRequest, getDeviceDescriptor, isNetworkError, setMemoryToken } from '../services/apiClient.ts';
 import {
   createInventoryMonitorService,
   evaluateCriticalSupplyThresholds,
@@ -68,6 +68,7 @@ import {
   getOfflineDbStatus,
   getOutboxMutations,
   loadOfflineSnapshot,
+  removeOfflineSnapshot,
   removeOutboxMutation,
   saveOfflineSnapshot,
   subscribeOfflineDbChanges,
@@ -162,6 +163,7 @@ interface BootstrapPayload {
   expenses: ExpenseRecord[];
   shifts: CashierShift[];
   users: UserAccount[];
+  quickUsers?: QuickUserInfo[];
   auditLogs: AuditLogEntry[];
   criticalAlertConfig?: CriticalAlertScheduleConfig;
   criticalAlertEvents?: CriticalAlertEvent[];
@@ -275,7 +277,7 @@ interface AppContextValue {
     pin: string;
   }) => Promise<void>;
   loginWithPassword: (username: string, password: string) => Promise<void>;
-  loginWithPin: (userId: string | null | undefined, pin: string) => Promise<void>;
+  loginWithPin: (userId: string | null | undefined, pin: string, username?: string) => Promise<void>;
   logout: () => Promise<void>;
   hasPermission: (permission: PermissionKey) => boolean;
   canAccessModule: (moduleId: ModuleId) => boolean;
@@ -419,6 +421,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [outbox, setOutbox] = useState<OfflineMutation[]>([]);
+  const outboxRef = useRef<OfflineMutation[]>([]);
+  outboxRef.current = outbox;
   const [isSyncing, setIsSyncing] = useState(false);
   const isSyncingRef = useRef(false);
   const lastAutoSyncKeyRef = useRef('');
@@ -467,7 +471,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const applyBootstrapData = useCallback(
-    (data: BootstrapPayload) => {
+    (data: BootstrapPayload, outboxSnapshot?: OfflineMutation[]) => {
       const serverTs = Date.parse(data.settings?.updatedAt || '') || 0;
       const localTs = Date.parse(settings.updatedAt || '') || 0;
       if (data.settings && (!hasLocalCustomizations || serverTs > localTs)) {
@@ -500,23 +504,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setInventoryLastLoadedAt(data.serverTime || new Date().toISOString());
       setInventoryError(null);
       setCustomers(Array.isArray(data.customers) ? data.customers : []);
-      setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
+      const serverTxns = Array.isArray(data.transactions) ? data.transactions : [];
+      const seenMutationIds = new Set(serverTxns.map((t) => t.clientMutationId).filter(Boolean));
+      const queuedOfflineTxns = (outboxSnapshot ?? outboxRef.current)
+        .filter((m) => m.type === 'CREATE_TRANSACTION' && m.payload && typeof m.payload === 'object')
+        .map((m) => ({
+          ...(m.payload as Transaction),
+          syncStatus: (m.status === 'conflict' || m.status === 'failed'
+            ? 'conflict'
+            : 'pending_sync') as Transaction['syncStatus'],
+        }))
+        .filter((t) => t.clientMutationId && !seenMutationIds.has(t.clientMutationId));
+      setTransactions([...queuedOfflineTxns, ...serverTxns]);
       setPrintJobs(Array.isArray(data.printJobs) ? data.printJobs : []);
       setExpenses(Array.isArray(data.expenses) ? data.expenses : []);
       setShifts(Array.isArray(data.shifts) ? data.shifts : []);
       const safeUsers = Array.isArray(data.users) ? data.users : [];
       setUsers(safeUsers);
-      setQuickUsers(
-        safeUsers
-          .filter((u) => u.isActive)
-          .map((u) => ({
-            id: u.id,
-            username: u.username,
-            fullName: u.fullName,
-            role: u.role,
-            hasPin: u.hasPin,
-          })),
-      );
+      const nextQuickUsers = Array.isArray(data.quickUsers)
+        ? data.quickUsers
+        : safeUsers
+            .filter((u) => u.isActive)
+            .map((u) => ({
+              id: u.id,
+              username: u.username,
+              fullName: u.fullName,
+              role: u.role,
+              hasPin: u.hasPin,
+            }));
+      setQuickUsers(nextQuickUsers);
       setAuditLogs(Array.isArray(data.auditLogs) ? data.auditLogs : []);
       if (data.criticalAlertConfig) {
         setCriticalAlertConfig(normalizeCriticalAlertConfig(data.criticalAlertConfig));
@@ -634,16 +650,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshBootstrap = useCallback(async () => {
     setLoadingData(true);
     setDataError(null);
+    const currentOutbox = await getOutboxMutations();
     try {
       const data = await apiRequest<BootstrapPayload>('/api/bootstrap');
-      applyBootstrapData(data);
+      applyBootstrapData(data, currentOutbox);
       setLastSyncedAt(data.serverTime || new Date().toISOString());
       await saveOfflineSnapshot('bootstrap', data);
       await refreshOfflineDbStatus();
     } catch (err) {
       const cached = await loadOfflineSnapshot<BootstrapPayload>('bootstrap');
       if (cached) {
-        applyBootstrapData(cached);
+        applyBootstrapData(cached, currentOutbox);
         setLastSyncedAt((prev) => prev || cached.serverTime || null);
         await refreshOfflineDbStatus();
         notify('Working from cached offline store data.', 'info');
@@ -663,20 +680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNeedsSetup(Boolean(status?.needsSetup));
       setQuickUsers(Array.isArray(status?.quickUsers) ? status.quickUsers : []);
     } catch {
-      const cached = await loadOfflineSnapshot<BootstrapPayload>('bootstrap');
-      if (Array.isArray(cached?.users)) {
-        setQuickUsers(
-          cached.users.map((u) => ({
-            id: u.id,
-            username: u.username,
-            fullName: u.fullName,
-            role: u.role,
-            hasPin: u.hasPin,
-          })),
-        );
-      } else {
-        setQuickUsers([]);
-      }
+      setQuickUsers([]);
     } finally {
       setAuthChecked(true);
     }
@@ -879,11 +883,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     notify(`Signed in as ${res.user.fullName}.`, 'success');
   };
 
-  const loginWithPin = async (userId: string | null | undefined, pin: string) => {
+  const loginWithPin = async (
+    userId: string | null | undefined,
+    pin: string,
+    username?: string,
+  ) => {
     const dev = getDeviceDescriptor();
+    const trimmedUsername = typeof username === 'string' ? username.trim() : '';
     const res = await apiRequest<AuthSession>('/api/auth/pin-login', {
       method: 'POST',
-      body: JSON.stringify({ userId: userId || undefined, pin, ...dev }),
+      body: JSON.stringify({
+        userId: userId || undefined,
+        username: trimmedUsername || undefined,
+        pin,
+        ...dev,
+      }),
     });
     await completeSignIn(res);
     notify(`Signed in as ${res.user.fullName}.`, 'success');
@@ -898,6 +912,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setMemoryToken('');
     setSession(null);
     setIsLocked(false);
+    setQuickUsers([]);
+    setUsers([]);
+    setCustomers([]);
+    setTransactions([]);
+    setPrintJobs([]);
+    setExpenses([]);
+    setShifts([]);
+    setAuditLogs([]);
+    setSuppliers([]);
+    setSupplierDocuments([]);
+    setStockMovements([]);
+    setCriticalAlertEvents([]);
+    await removeOfflineSnapshot('bootstrap');
+    await refreshOfflineDbStatus();
     await refreshAuthStatus();
   };
 
@@ -988,7 +1016,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify('Settings saved and synced.', 'success');
         return;
       } catch (err) {
-        if (!(err instanceof TypeError)) {
+        if (!isNetworkError(err)) {
           throw err;
         }
         notify('Settings saved locally (offline).', 'info');
@@ -1003,7 +1031,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isOnline) {
       const offlineTxn: Transaction = { ...txn, syncStatus: 'pending_sync' };
       const mut: OfflineMutation = {
-        id: `mut_${Date.now()}`,
+        id: generateFreshMutationId('mut'),
         clientMutationId: txn.clientMutationId,
         type: 'CREATE_TRANSACTION',
         endpoint: '/api/transactions',
@@ -1048,10 +1076,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { transaction: res.transaction, queuedOffline: false };
     } catch (err) {
       // Fallback to offline queue if network drops mid-checkout
-      if (err instanceof TypeError) {
+      if (isNetworkError(err)) {
         const offlineTxn: Transaction = { ...txn, syncStatus: 'pending_sync' };
         const mut: OfflineMutation = {
-          id: `mut_${Date.now()}`,
+          id: generateFreshMutationId('mut'),
           clientMutationId: txn.clientMutationId,
           type: 'CREATE_TRANSACTION',
           endpoint: '/api/transactions',
@@ -1603,8 +1631,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       const mut: OfflineMutation = {
-        id: `mut_inv_${Date.now()}`,
-        clientMutationId: `inv_adj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: generateFreshMutationId('mut_inv'),
+        clientMutationId: generateFreshMutationId('inv_adj'),
         type: 'ADJUST_INVENTORY',
         endpoint: `/api/inventory/${id}/adjust`,
         method: 'POST',
@@ -1655,7 +1683,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notify('Stock level updated.', 'success');
       return normalizedMovement;
     } catch (err) {
-      if (err instanceof TypeError) {
+      if (isNetworkError(err)) {
         return applyOptimisticOffline();
       }
       throw err;

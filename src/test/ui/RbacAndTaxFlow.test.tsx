@@ -85,8 +85,8 @@ vi.mock('../../context/AppContext.tsx', () => ({
     isSyncing: false,
     lastSyncedAt: null,
     quickUsers: [
-      { id: 'usr-owner', fullName: 'Maria Owner', role: 'admin', hasPin: true },
-      { id: 'usr-cashier', fullName: 'Ben Cashier', role: 'cashier', hasPin: true },
+      { id: 'usr-owner', username: 'owner', fullName: 'Maria Owner', role: 'admin', hasPin: true },
+      { id: 'usr-cashier', username: 'cashier1', fullName: 'Ben Cashier', role: 'cashier', hasPin: true },
     ],
     isLocked: true,
     setIsLocked: vi.fn(),
@@ -145,15 +145,15 @@ describe('RBAC permissions UI, PIN lock auto-detect, and Checkout/Receipt tax fl
     expect(savedSettings.rolePermissions?.cashier.allow_refunds).toBe(true);
   });
 
-  it('allows PIN-only auto-detect unlock inside PinLockModal', async () => {
+  it('requires explicit operator selection to unlock inside PinLockModal', async () => {
     const user = userEvent.setup();
     render(<PinLockModal />);
 
-    await user.selectOptions(screen.getByLabelText('Cashier / Operator'), '__auto__');
+    await user.selectOptions(screen.getByLabelText('Cashier / Operator'), 'usr-cashier');
     await user.type(screen.getByLabelText('PIN'), '4321');
     await user.click(screen.getByRole('button', { name: /Unlock Terminal/i }));
 
-    await waitFor(() => expect(mockLoginWithPin).toHaveBeenCalledWith(null, '4321'));
+    await waitFor(() => expect(mockLoginWithPin).toHaveBeenCalledWith('usr-cashier', '4321'));
   });
 
   it('displays regional tax selector and breakdown in CheckoutModal, and renders tax breakdown + RBAC refund button in ReceiptModal', async () => {

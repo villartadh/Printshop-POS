@@ -1,9 +1,14 @@
 node_modules/
 build/
 dist/
+dist-electron/
+release/
+android/
+.bubblewrap/
 coverage/
 test-results/
 .DS_Store
 *.log
 .env*
 !.env.example
+

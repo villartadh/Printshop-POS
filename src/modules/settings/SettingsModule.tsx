@@ -15,7 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { apiRequest, getMemoryToken } from '../../services/apiClient.ts';
+import { apiRequest, fetchAuthorizedBlob } from '../../services/apiClient.ts';
 import type {
   AppSettings,
   AuthorizedSessionRecord,
@@ -349,21 +349,18 @@ export const SettingsModule: React.FC = () => {
   };
 
   const handleExportBackup = async () => {
-    const res = await fetch('/api/backup/export', {
-      headers: { Authorization: `Bearer ${getMemoryToken()}` },
-    });
-    if (!res.ok) {
-      notify('Backup export requires administrator permission.', 'error');
-      return;
+    try {
+      const blob = await fetchAuthorizedBlob('/api/backup/export');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `printshop-pos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('Backup exported.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to export backup.', 'error');
     }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `printshop-pos-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify('Backup exported.', 'success');
   };
 
   const handleExportConfig = () => {
@@ -1343,8 +1340,15 @@ export const SettingsModule: React.FC = () => {
                         variant="outline"
                         size="sm"
                         onClick={async () => {
-                          await apiRequest(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
-                          await loadSessions();
+                          try {
+                            await apiRequest(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
+                            await loadSessions();
+                          } catch (err) {
+                            notify(
+                              err instanceof Error ? err.message : 'Unable to revoke session.',
+                              'error',
+                            );
+                          }
                         }}
                       >
                         Revoke
@@ -1495,15 +1499,35 @@ export const SettingsModule: React.FC = () => {
               <div className="flex flex-wrap gap-2">
                 {canConfigure && (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => void seedDemo()}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await seedDemo();
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Unable to load sample demo data.',
+                            'error',
+                          );
+                        }
+                      }}
+                    >
                       Load Sample Demo Data
                     </Button>
                     <Button
                       variant="danger"
                       size="sm"
                       onClick={async () => {
-                        await clearDemo();
-                        await refreshBootstrap();
+                        try {
+                          await clearDemo();
+                          await refreshBootstrap();
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Unable to clear demo data.',
+                            'error',
+                          );
+                        }
                       }}
                     >
                       <Trash2 className="w-3.5 h-3.5" />

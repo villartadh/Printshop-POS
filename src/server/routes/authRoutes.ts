@@ -21,25 +21,68 @@ import { genId } from '../mappers.ts';
 
 export const authRouter = express.Router();
 
+const AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_FAILURES = 10;
+const authFailureBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getAuthRateLimitKeys(req: express.Request, identifier?: string): string[] {
+  const ip = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  const keys = [`ip:${ip}`];
+  if (identifier && identifier.trim()) {
+    keys.push(`id:${ip}:${identifier.trim().toLowerCase()}`);
+  }
+  return keys;
+}
+
+function isAuthRateLimited(keys: string[]): { limited: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  let maxRetrySec = 0;
+  for (const key of keys) {
+    const entry = authFailureBuckets.get(key);
+    if (!entry) continue;
+    if (entry.resetAt <= now) {
+      authFailureBuckets.delete(key);
+      continue;
+    }
+    if (entry.count >= AUTH_MAX_FAILURES) {
+      maxRetrySec = Math.max(maxRetrySec, Math.ceil((entry.resetAt - now) / 1000));
+    }
+  }
+  return { limited: maxRetrySec > 0, retryAfterSec: maxRetrySec };
+}
+
+function recordAuthFailure(keys: string[]): void {
+  const now = Date.now();
+  for (const key of keys) {
+    const entry = authFailureBuckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      authFailureBuckets.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    } else {
+      entry.count += 1;
+    }
+  }
+  if (authFailureBuckets.size > 2000) {
+    for (const [k, v] of authFailureBuckets.entries()) {
+      if (v.resetAt <= now) authFailureBuckets.delete(k);
+    }
+  }
+}
+
+function clearAuthFailures(keys: string[]): void {
+  for (const key of keys) {
+    authFailureBuckets.delete(key);
+  }
+}
+
 authRouter.get('/auth/status', (_req, res) => {
   const adminCount = (
     db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND is_active = 1").get() as {
       c: number;
     }
   ).c;
-  const users = db
-    .prepare('SELECT id, username, full_name, role, pin_hash FROM users WHERE is_active = 1 ORDER BY created_at ASC')
-    .all() as Array<{ id: string; username: string; full_name: string; role: string; pin_hash: string }>;
 
   res.json({
     needsSetup: adminCount === 0,
-    quickUsers: users.map((u) => ({
-      id: u.id,
-      username: u.username,
-      fullName: u.full_name,
-      role: u.role,
-      hasPin: Boolean(u.pin_hash),
-    })),
   });
 });
 
@@ -58,30 +101,38 @@ authRouter.post('/auth/setup-admin', (req, res) => {
     return res.status(400).json({ error: 'PIN must be 4 to 6 digits.' });
   }
 
-  const existingAdmin = db
-    .prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1")
-    .get();
-  if (existingAdmin) {
-    return res.status(409).json({ error: 'An administrator account already exists. Please sign in.' });
-  }
-
   const userId = genId('usr');
   const now = new Date().toISOString();
   const pwHash = hashSecret(password);
   const pinHash = pin ? hashSecret(pin) : '';
 
-  db.prepare(`
-    INSERT INTO users (id, username, full_name, email, role, password_hash, pin_hash, is_active, preferred_landing_module, created_at)
-    VALUES (?, ?, ?, ?, 'admin', ?, ?, 1, 'pos', ?)
-  `).run(
-    userId,
-    username,
-    fullName,
-    optionalString(body.email, 140),
-    pwHash,
-    pinHash,
-    now,
-  );
+  const createAdminImmediate = db.transaction(() => {
+    const existingAdmin = db
+      .prepare("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1")
+      .get();
+    if (existingAdmin) {
+      return false;
+    }
+
+    db.prepare(`
+      INSERT INTO users (id, username, full_name, email, role, password_hash, pin_hash, is_active, preferred_landing_module, created_at)
+      VALUES (?, ?, ?, ?, 'admin', ?, ?, 1, 'pos', ?)
+    `).run(
+      userId,
+      username,
+      fullName,
+      optionalString(body.email, 140),
+      pwHash,
+      pinHash,
+      now,
+    );
+    return true;
+  });
+
+  const created = createAdminImmediate.immediate();
+  if (!created) {
+    return res.status(409).json({ error: 'An administrator account already exists. Please sign in.' });
+  }
 
   const createdUser = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow;
   const session = createSessionForUser(
@@ -98,14 +149,25 @@ authRouter.post('/auth/login', (req, res) => {
     return res.status(400).json({ error: 'Username and password are required.' });
   }
   const normalized = body.username.trim().slice(0, 140).toLowerCase();
+  const rateKeys = getAuthRateLimitKeys(req, normalized);
+  const rateState = isAuthRateLimited(rateKeys);
+  if (rateState.limited) {
+    res.setHeader('Retry-After', String(rateState.retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many failed sign-in attempts. Please wait a few minutes and try again.',
+    });
+  }
+
   const userRow = db
     .prepare('SELECT * FROM users WHERE (LOWER(username) = ? OR LOWER(email) = ?) AND is_active = 1')
     .get(normalized, normalized) as UserRow | undefined;
 
   if (!userRow || !verifySecret(body.password, userRow.password_hash)) {
+    recordAuthFailure(rateKeys);
     return res.status(401).json({ error: 'Invalid username or password.' });
   }
 
+  clearAuthFailures(rateKeys);
   const session = createSessionForUser(
     userRow,
     optionalString(body.deviceId, 120, 'web-browser') || 'web-browser',
@@ -119,40 +181,47 @@ authRouter.post('/auth/pin-login', (req, res) => {
   if (typeof body.pin !== 'string' && typeof body.pin !== 'number') {
     return res.status(400).json({ error: 'PIN is required.' });
   }
+  const requestedUserId = typeof body.userId === 'string' ? body.userId.trim().slice(0, 120) : '';
+  const requestedUsername =
+    typeof body.username === 'string' ? body.username.trim().slice(0, 140).toLowerCase() : '';
+  if (!requestedUserId && !requestedUsername) {
+    return res.status(400).json({
+      error: 'Username or operator selection is required for PIN sign-in.',
+    });
+  }
+
+  const identifier = requestedUserId || requestedUsername;
+  const rateKeys = getAuthRateLimitKeys(req, `pin:${identifier}`);
+  const rateState = isAuthRateLimited(rateKeys);
+  if (rateState.limited) {
+    res.setHeader('Retry-After', String(rateState.retryAfterSec));
+    return res.status(429).json({
+      error: 'Too many failed PIN attempts. Please wait a few minutes or sign in with password.',
+    });
+  }
+
   const pinStr = String(body.pin).trim();
   if (!/^\d{4,6}$/.test(pinStr)) {
+    recordAuthFailure(rateKeys);
     return res.status(401).json({ error: 'Invalid cashier PIN.' });
   }
 
-  let matchedUser: UserRow | undefined;
-  const requestedUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+  const candidate = requestedUserId
+    ? (db
+        .prepare('SELECT * FROM users WHERE id = ? AND is_active = 1')
+        .get(requestedUserId) as UserRow | undefined)
+    : (db
+        .prepare('SELECT * FROM users WHERE (LOWER(username) = ? OR LOWER(email) = ?) AND is_active = 1')
+        .get(requestedUsername, requestedUsername) as UserRow | undefined);
 
-  if (requestedUserId) {
-    const candidate = db
-      .prepare('SELECT * FROM users WHERE id = ? AND is_active = 1')
-      .get(requestedUserId) as UserRow | undefined;
-    if (candidate && candidate.pin_hash && verifySecret(pinStr, candidate.pin_hash)) {
-      matchedUser = candidate;
-    }
-  } else {
-    const pinCandidates = db
-      .prepare("SELECT * FROM users WHERE is_active = 1 AND pin_hash != ''")
-      .all() as UserRow[];
-    const matches = pinCandidates.filter((u) => verifySecret(pinStr, u.pin_hash));
-    if (matches.length > 1) {
-      return res.status(409).json({
-        error: 'Multiple staff profiles match this PIN. Select your account from the list.',
-      });
-    }
-    matchedUser = matches[0];
-  }
-
-  if (!matchedUser) {
+  if (!candidate || !candidate.pin_hash || !verifySecret(pinStr, candidate.pin_hash)) {
+    recordAuthFailure(rateKeys);
     return res.status(401).json({ error: 'Invalid cashier PIN.' });
   }
 
+  clearAuthFailures(rateKeys);
   const session = createSessionForUser(
-    matchedUser,
+    candidate,
     optionalString(body.deviceId, 120, 'web-browser') || 'web-browser',
     optionalString(body.deviceName, 120, 'Web Terminal') || 'Web Terminal',
   );
@@ -167,15 +236,27 @@ authRouter.post('/auth/logout', requireAuth, (req: AuthenticatedRequest, res) =>
 });
 
 authRouter.get('/auth/sessions', requireAuth, (req: AuthenticatedRequest, res) => {
-  const rows = db
-    .prepare(`
-      SELECT s.id, s.user_id, u.full_name as user_name, u.role, s.device_id, s.device_name, s.created_at, s.last_seen_at
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      WHERE s.expires_at > ?
-      ORDER BY s.last_seen_at DESC
-    `)
-    .all(new Date().toISOString()) as Array<Record<string, unknown>>;
+  const canViewAllSessions = userHasPermission(req.authUser, 'manage_users');
+  const nowIso = new Date().toISOString();
+  const rows = canViewAllSessions
+    ? (db
+        .prepare(`
+          SELECT s.id, s.user_id, u.full_name as user_name, u.role, s.device_id, s.device_name, s.created_at, s.last_seen_at
+          FROM sessions s
+          JOIN users u ON u.id = s.user_id
+          WHERE s.expires_at > ?
+          ORDER BY s.last_seen_at DESC
+        `)
+        .all(nowIso) as Array<Record<string, unknown>>)
+    : (db
+        .prepare(`
+          SELECT s.id, s.user_id, u.full_name as user_name, u.role, s.device_id, s.device_name, s.created_at, s.last_seen_at
+          FROM sessions s
+          JOIN users u ON u.id = s.user_id
+          WHERE s.expires_at > ? AND s.user_id = ?
+          ORDER BY s.last_seen_at DESC
+        `)
+        .all(nowIso, req.authUser!.id) as Array<Record<string, unknown>>);
 
   res.json(
     rows.map((r) => ({

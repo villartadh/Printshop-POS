@@ -42,7 +42,13 @@ import type {
 
 export const catalogRouter = express.Router();
 
-catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
+catalogRouter.get('/bootstrap', requireAuth, (req: AuthenticatedRequest, res) => {
+  const canManageUsers = userHasPermission(req.authUser, 'manage_users');
+  const canViewAnalytics = userHasPermission(req.authUser, 'view_analytics');
+  const canManageExpenses = userHasPermission(req.authUser, 'manage_expenses');
+  const canModifyInventory = userHasPermission(req.authUser, 'modify_inventory');
+  const canManageSettings = userHasPermission(req.authUser, 'manage_settings');
+
   const settingsRow = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get('app_settings') as
     | { value_json: string }
     | undefined;
@@ -86,9 +92,14 @@ catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
     >
   ).map(mapInventoryItemRow);
 
-  const suppliers = (
-    db.prepare('SELECT * FROM suppliers ORDER BY name ASC').all() as Array<Record<string, unknown>>
-  ).map(mapSupplierRow);
+  const suppliers =
+    canModifyInventory || canManageSettings
+      ? (
+          db.prepare('SELECT * FROM suppliers ORDER BY name ASC').all() as Array<
+            Record<string, unknown>
+          >
+        ).map(mapSupplierRow)
+      : [];
 
   const stockMovements = (
     db.prepare('SELECT * FROM stock_movements ORDER BY created_at DESC LIMIT 200').all() as Array<
@@ -126,21 +137,24 @@ catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
     >
   ).map(mapPrintJobRow);
 
-  const expenses = (
-    db.prepare('SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC LIMIT 200').all() as Array<
-      Record<string, unknown>
-    >
-  ).map((e) => ({
-    id: String(e.id),
-    category: e.category as ExpenseRecord['category'],
-    description: String(e.description),
-    amount: Number(e.amount) || 0,
-    vendor: String(e.vendor || ''),
-    recordedBy: String(e.recorded_by),
-    expenseDate: String(e.expense_date),
-    isDemo: e.is_demo === 1,
-    createdAt: String(e.created_at),
-  }));
+  const expenses =
+    canViewAnalytics || canManageExpenses
+      ? (
+          db
+            .prepare('SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC LIMIT 200')
+            .all() as Array<Record<string, unknown>>
+        ).map((e) => ({
+          id: String(e.id),
+          category: e.category as ExpenseRecord['category'],
+          description: String(e.description),
+          amount: Number(e.amount) || 0,
+          vendor: String(e.vendor || ''),
+          recordedBy: String(e.recorded_by),
+          expenseDate: String(e.expense_date),
+          isDemo: e.is_demo === 1,
+          createdAt: String(e.created_at),
+        }))
+      : [];
 
   const shifts = (
     db.prepare('SELECT * FROM cashier_shifts ORDER BY started_at DESC LIMIT 50').all() as Array<
@@ -164,33 +178,52 @@ catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
     endedAt: s.ended_at ? String(s.ended_at) : null,
   }));
 
-  const users = (
-    db.prepare('SELECT * FROM users ORDER BY created_at ASC').all() as UserRow[]
-  ).map(sanitizeUser);
+  const allUserRows = db.prepare('SELECT * FROM users ORDER BY created_at ASC').all() as UserRow[];
+  const users = canManageUsers
+    ? allUserRows.map(sanitizeUser)
+    : allUserRows.filter((u) => u.id === req.authUser?.id).map(sanitizeUser);
+  const quickUsers = allUserRows
+    .filter((u) => u.is_active === 1)
+    .map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.full_name,
+      role: u.role,
+      hasPin: Boolean(u.pin_hash),
+    }));
 
-  const auditLogs = (
-    db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100').all() as Array<
-      Record<string, unknown>
-    >
-  ).map((a) => ({
-    id: String(a.id),
-    actorId: String(a.actor_id),
-    actorName: String(a.actor_name),
-    action: String(a.action),
-    entityType: String(a.entity_type),
-    entityId: String(a.entity_id),
-    summary: String(a.summary),
-    createdAt: String(a.created_at),
-  }));
+  const auditLogs =
+    canManageUsers || canViewAnalytics
+      ? (
+          db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100').all() as Array<
+            Record<string, unknown>
+          >
+        ).map((a) => ({
+          id: String(a.id),
+          actorId: String(a.actor_id),
+          actorName: String(a.actor_name),
+          action: String(a.action),
+          entityType: String(a.entity_type),
+          entityId: String(a.entity_id),
+          summary: String(a.summary),
+          createdAt: String(a.created_at),
+        }))
+      : [];
 
-  const criticalAlertConfig = getCriticalAlertConfig();
+  const rawCriticalAlertConfig = getCriticalAlertConfig();
+  const criticalAlertConfig = canManageSettings
+    ? rawCriticalAlertConfig
+    : { ...rawCriticalAlertConfig, recipientEmails: [] };
   const criticalAlertEvents = listCriticalAlertEvents(100);
   const criticalAlertSmtpConfigured = isSmtpConfigured();
-  const supplierDocuments = (
-    db.prepare('SELECT * FROM supplier_documents ORDER BY created_at DESC').all() as Array<
-      Record<string, unknown>
-    >
-  ).map(mapSupplierDocumentRow);
+  const supplierDocuments =
+    canModifyInventory || canManageSettings
+      ? (
+          db.prepare('SELECT * FROM supplier_documents ORDER BY created_at DESC').all() as Array<
+            Record<string, unknown>
+          >
+        ).map(mapSupplierDocumentRow)
+      : [];
 
   res.json({
     settings,
@@ -207,6 +240,7 @@ catalogRouter.get('/bootstrap', requireAuth, (_req, res) => {
     expenses,
     shifts,
     users,
+    quickUsers,
     auditLogs,
     criticalAlertConfig,
     criticalAlertEvents,
@@ -223,6 +257,46 @@ catalogRouter.put(
     const incoming = req.body as AppSettings;
     if (!incoming || !incoming.branding || !incoming.tokens) {
       return res.status(400).json({ error: 'Invalid settings payload.' });
+    }
+
+    const taxRateRaw = incoming.taxAndCurrency?.taxRatePercent;
+    if (
+      taxRateRaw !== undefined &&
+      (!Number.isFinite(Number(taxRateRaw)) || Number(taxRateRaw) < 0 || Number(taxRateRaw) > 100)
+    ) {
+      return res.status(400).json({ error: 'Tax rate percent must be between 0 and 100.' });
+    }
+    const decimalRaw = incoming.taxAndCurrency?.decimalPlaces;
+    if (
+      decimalRaw !== undefined &&
+      (!Number.isInteger(Number(decimalRaw)) || Number(decimalRaw) < 0 || Number(decimalRaw) > 4)
+    ) {
+      return res.status(400).json({ error: 'Decimal places must be an integer between 0 and 4.' });
+    }
+    const roundingRaw = incoming.taxAndCurrency?.roundingMode;
+    if (
+      roundingRaw !== undefined &&
+      !['none', 'nearest_0_25', 'nearest_1'].includes(String(roundingRaw))
+    ) {
+      return res.status(400).json({ error: 'Invalid rounding mode.' });
+    }
+    const customWidthRaw = incoming.receiptTemplate?.customWidthMm;
+    if (
+      customWidthRaw !== undefined &&
+      (!Number.isFinite(Number(customWidthRaw)) ||
+        Number(customWidthRaw) < 40 ||
+        Number(customWidthRaw) > 120)
+    ) {
+      return res.status(400).json({ error: 'Receipt custom width must be between 40mm and 120mm.' });
+    }
+    const cartWidthRaw = incoming.posLayout?.cartPanelWidthPx;
+    if (
+      cartWidthRaw !== undefined &&
+      (!Number.isFinite(Number(cartWidthRaw)) ||
+        Number(cartWidthRaw) < 280 ||
+        Number(cartWidthRaw) > 720)
+    ) {
+      return res.status(400).json({ error: 'POS cart panel width must be between 280px and 720px.' });
     }
 
     const existingPermissions = getRolePermissionsFromDb();

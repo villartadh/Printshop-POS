@@ -11,6 +11,7 @@ describe('Automated API Documentation Endpoint (/api/docs)', () => {
   let tmpDataDir: string;
   let app: Express;
   let closeDatabaseFn: () => void;
+  let authToken = '';
 
   beforeAll(async () => {
     tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'printshop-apidocs-'));
@@ -22,6 +23,16 @@ describe('Automated API Documentation Endpoint (/api/docs)', () => {
 
     const appModule = await import('../../server/app.ts');
     app = appModule.createApiApp();
+
+    const setupRes = await request(app).post('/api/auth/setup-admin').send({
+      username: 'docs_admin',
+      fullName: 'Docs Admin',
+      password: 'Password123!',
+    });
+    if (setupRes.status !== 201) {
+      throw new Error(`Setup admin failed with status ${setupRes.status}`);
+    }
+    authToken = setupRes.body.token as string;
   });
 
   afterAll(() => {
@@ -30,8 +41,13 @@ describe('Automated API Documentation Endpoint (/api/docs)', () => {
     delete process.env.PRINTSHOP_DATA_DIR;
   });
 
-  it('automatically discovers all routes from src/server/routes.ts with auth/RBAC metadata and payload schemas', async () => {
-    const res = await request(app).get('/api/docs');
+  it('requires authentication for /api/docs and automatically discovers routes with auth/RBAC metadata', async () => {
+    const unauthRes = await request(app).get('/api/docs');
+    expect(unauthRes.status).toBe(401);
+
+    const res = await request(app)
+      .get('/api/docs')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(200);
 
     const body = res.body as ApiDocsResponse;
@@ -76,7 +92,9 @@ describe('Automated API Documentation Endpoint (/api/docs)', () => {
   });
 
   it('generates valid OpenAPI 3.0.3 JSON when ?format=openapi is passed', async () => {
-    const res = await request(app).get('/api/docs?format=openapi');
+    const res = await request(app)
+      .get('/api/docs?format=openapi')
+      .set('Authorization', `Bearer ${authToken}`);
     expect(res.status).toBe(200);
     expect(res.body.openapi).toBe('3.0.3');
     expect(res.body.info.title).toBe('Printshop POS API');

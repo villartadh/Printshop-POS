@@ -56,21 +56,25 @@ export const CustomersModule: React.FC = () => {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    await createCustomer({
-      name,
-      phone,
-      email,
-      address,
-      group,
-      discountPercent: Number(discountPercent) || 0,
-      notes,
-    });
-    setName('');
-    setPhone('');
-    setEmail('');
-    setAddress('');
-    setNotes('');
-    setAddOpen(false);
+    try {
+      await createCustomer({
+        name,
+        phone,
+        email,
+        address,
+        group,
+        discountPercent: Number(discountPercent) || 0,
+        notes,
+      });
+      setName('');
+      setPhone('');
+      setEmail('');
+      setAddress('');
+      setNotes('');
+      setAddOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save customer profile.', 'error');
+    }
   };
 
   const activeSelected = useMemo(
@@ -233,8 +237,15 @@ export const CustomersModule: React.FC = () => {
                   e.preventDefault();
                   const amt = Number(payAmount) || 0;
                   if (amt <= 0) return;
-                  await collectCustomerBalance(activeSelected.id, amt);
-                  setSelected(null);
+                  try {
+                    await collectCustomerBalance(activeSelected.id, amt);
+                    setSelected(null);
+                  } catch (err) {
+                    notify(
+                      err instanceof Error ? err.message : 'Unable to record balance payment.',
+                      'error',
+                    );
+                  }
                 }}
                 className="p-3.5 rounded-lg border border-[var(--pos-border)] bg-slate-50/60 dark:bg-slate-900/40 flex flex-wrap items-end gap-3"
               >

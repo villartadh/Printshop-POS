@@ -27,23 +27,12 @@ const RootRouter: React.FC = () => {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const openStandaloneDocs = () => {
-    if (typeof window !== 'undefined' && window.history?.pushState) {
-      window.history.pushState({}, '', '/api-docs');
-    }
-    setStandaloneDocs(true);
-  };
-
   const closeStandaloneDocs = () => {
     if (typeof window !== 'undefined' && window.history?.pushState) {
       window.history.pushState({}, '', '/');
     }
     setStandaloneDocs(false);
   };
-
-  if (standaloneDocs) {
-    return <ApiDocsPage standalone onBackToApp={closeStandaloneDocs} />;
-  }
 
   if (!authChecked) {
     return (
@@ -56,7 +45,11 @@ const RootRouter: React.FC = () => {
   }
 
   if (!session) {
-    return <AuthScreen onOpenApiDocs={openStandaloneDocs} />;
+    return <AuthScreen />;
+  }
+
+  if (standaloneDocs) {
+    return <ApiDocsPage standalone onBackToApp={closeStandaloneDocs} />;
   }
 
   return (

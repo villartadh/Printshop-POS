@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Ban, Copy, Download, Eye, Printer, RotateCcw } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { formatCurrency } from '../../shared/pricingEngine.ts';
+import { escapeHtml } from '../../shared/escapeHtml.ts';
 import type { PrintJob, ReceiptTemplateConfig, Transaction } from '../../shared/types.ts';
 import { Button, Input, Select } from '../../components/ui/Primitives.tsx';
 import { Modal } from '../../components/ui/Overlays.tsx';
@@ -79,23 +80,23 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [actionReason, setActionReason] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
 
+  const { defaultPaperSize, defaultDocumentType } = settings.receiptTemplate;
+  const lastInitKeyRef = useRef<string>('');
+
   useEffect(() => {
-    if (!open) return;
-    setPaperSize(settings.receiptTemplate.defaultPaperSize);
-    setDocType(
-      resolveInitialDocType(transaction, printJob, settings.receiptTemplate.defaultDocumentType),
-    );
+    if (!open) {
+      lastInitKeyRef.current = '';
+      return;
+    }
+    const initKey = `${transaction?.id ?? ''}:${transaction?.type ?? ''}:${printJob?.id ?? ''}:${defaultPaperSize}:${defaultDocumentType}`;
+    if (lastInitKeyRef.current === initKey) return;
+    lastInitKeyRef.current = initKey;
+    setPaperSize(defaultPaperSize);
+    setDocType(resolveInitialDocType(transaction, printJob, defaultDocumentType));
     setCopyMode('customer');
     setPendingAction(null);
     setActionReason('');
-  }, [
-    open,
-    transaction?.id,
-    transaction?.type,
-    printJob?.id,
-    settings.receiptTemplate.defaultPaperSize,
-    settings.receiptTemplate.defaultDocumentType,
-  ]);
+  }, [open, transaction, printJob, defaultPaperSize, defaultDocumentType]);
 
   const docReference =
     transaction?.receiptNumber || printJob?.jobOrderNumber || 'DOC-PREVIEW';
@@ -201,12 +202,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const handleDownloadHtml = () => {
     const el = printableRef.current || document.getElementById('printable-document');
     if (!el) return;
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${docReference}</title><style>body{font-family:monospace;padding:16px;background:#fff;color:#000;}</style></head><body>${el.innerHTML}</body></html>`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(docReference)}</title><style>body{font-family:monospace;padding:16px;background:#fff;color:#000;}</style></head><body>${el.innerHTML}</body></html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${docReference}.html`;
+    a.download = `${docReference.replace(/[^a-zA-Z0-9._-]/g, '_')}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };

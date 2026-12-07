@@ -25,9 +25,11 @@ import { DEFAULT_SETTINGS } from '../../shared/defaults.ts';
 import {
   LOYALTY_REDEEM_VALUE_PER_POINT,
   buildCustomerReference,
+  calculateCartItemTotals,
   calculateLoyaltyPoints,
   calculateLoyaltyRedemption,
   calculateOrderTotals,
+  roundAmount,
 } from '../../shared/pricingEngine.ts';
 import type {
   CartItem,
@@ -38,7 +40,6 @@ import type {
   PrintService,
   ServiceCategory,
   TaxAndCurrencyConfig,
-  TaxBreakdownLine,
   Transaction,
 } from '../../shared/types.ts';
 
@@ -46,6 +47,34 @@ export const posRouter = express.Router();
 
 const ALLOWED_TRANSACTION_TYPES = new Set(['sale', 'quotation', 'held']);
 const ALLOWED_PAYMENT_STATUSES = new Set(['paid', 'partial', 'unpaid', 'voided', 'refunded']);
+const ALLOWED_PRODUCTION_STATUSES = new Set([
+  'quotation',
+  'awaiting_approval',
+  'pending',
+  'in_production',
+  'quality_checking',
+  'ready_for_pickup',
+  'completed',
+  'cancelled',
+]);
+
+export function transactionHasDiscounts(payload: Partial<Transaction> | null | undefined): boolean {
+  if (!payload) return false;
+  if (
+    safeFinite(payload.orderDiscountAmount, 0) > 0 ||
+    (payload.orderDiscountType &&
+      payload.orderDiscountType !== 'none' &&
+      safeFinite(payload.orderDiscountValue, 0) > 0)
+  ) {
+    return true;
+  }
+  if (!Array.isArray(payload.items)) return false;
+  return payload.items.some(
+    (i) =>
+      safeFinite(i?.lineDiscount, 0) > 0 ||
+      (i?.discountType && i.discountType !== 'none' && safeFinite(i.discountValue, 0) > 0),
+  );
+}
 
 export function applyTransactionCreation(
   payload: Transaction,
@@ -74,21 +103,30 @@ export function applyTransactionCreation(
     return { transaction: mapTransactionRow(existing), duplicate: true };
   }
 
-  const subtotal = parseFiniteNumber(payload.subtotal, 'Subtotal', { min: 0, fallback: 0 });
-  const itemDiscountsTotal = parseFiniteNumber(payload.itemDiscountsTotal, 'Item discounts total', {
-    min: 0,
-    fallback: 0,
-  });
+  const orderDiscountType =
+    payload.orderDiscountType === 'percent' || payload.orderDiscountType === 'fixed'
+      ? payload.orderDiscountType
+      : 'none';
   const orderDiscountValue = parseFiniteNumber(payload.orderDiscountValue, 'Order discount value', {
     min: 0,
+    max: orderDiscountType === 'percent' ? 100 : 1_000_000_000,
     fallback: 0,
   });
-  const orderDiscountAmount = parseFiniteNumber(payload.orderDiscountAmount, 'Order discount amount', {
-    min: 0,
-    fallback: 0,
-  });
-  const taxAmount = parseFiniteNumber(payload.taxAmount, 'Tax amount', { min: 0, fallback: 0 });
-  const safePayments = Array.isArray(payload.payments) ? payload.payments : [];
+
+  const safePayments = Array.isArray(payload.payments)
+    ? payload.payments.map((p) => {
+        const amt = parseFiniteNumber(p?.amount, 'Payment amount', {
+          min: 0,
+          max: 1_000_000_000,
+          fallback: 0,
+        });
+        return {
+          ...p,
+          amount: Number(amt.toFixed(2)),
+        };
+      })
+    : [];
+
   const rawLoyaltyRedeemed: unknown = payload.loyaltyPointsRedeemed;
   if (
     rawLoyaltyRedeemed !== undefined &&
@@ -103,9 +141,7 @@ export function applyTransactionCreation(
     'Loyalty points redeemed',
     { min: 0, max: 1_000_000, integer: true, fallback: 0 },
   );
-  const rawTotalAmount = Number(
-    parseFiniteNumber(payload.totalAmount, 'Total amount', { min: 0, fallback: 0 }).toFixed(2),
-  );
+  parseFiniteNumber(payload.totalAmount, 'Total amount', { min: 0, fallback: 0 });
   const rawAmountPaid = parseFiniteNumber(payload.amountPaid, 'Amount paid', { min: 0, fallback: 0 });
   parseFiniteNumber(payload.changeAmount, 'Change amount', { min: 0, fallback: 0 });
   parseFiniteNumber(payload.balanceDue, 'Balance due', { min: 0, fallback: 0 });
@@ -113,6 +149,12 @@ export function applyTransactionCreation(
   const sumPayments = Number(
     safePayments
       .reduce((s, p) => s + Math.max(0, safeFinite(p?.amount, 0)), 0)
+      .toFixed(2),
+  );
+  const nonCashPaymentsTotal = Number(
+    safePayments
+      .filter((p) => p && p.methodType !== 'cash')
+      .reduce((s, p) => s + Math.max(0, safeFinite(p.amount, 0)), 0)
       .toFixed(2),
   );
   const hasPayments = safePayments.length > 0;
@@ -123,7 +165,7 @@ export function applyTransactionCreation(
     `${payload.type === 'quotation' ? 'QT' : payload.type === 'held' ? 'HLD' : 'OR'}-${new Date()
       .toISOString()
       .slice(2, 10)
-      .replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`;
+      .replace(/-/g, '')}-${Math.floor(100000 + Math.random() * 900000)}`;
   const now = (typeof payload.createdAt === 'string' && payload.createdAt.trim()) || new Date().toISOString();
 
   const requestedCustomerId =
@@ -191,67 +233,94 @@ export function applyTransactionCreation(
       : {}),
   };
 
-  let resolvedTaxAmount = taxAmount;
-  let resolvedTaxRegionId: string | null =
-    typeof payload.taxRegionId === 'string' && payload.taxRegionId.trim()
-      ? payload.taxRegionId.trim().slice(0, 80)
-      : null;
-  let resolvedTaxRegionName = optionalString(payload.taxRegionName, 120, '');
-  let resolvedTaxRatePercent = Math.max(
-    0,
-    Math.min(100, safeFinite(payload.taxRatePercent, 0)),
-  );
-  let resolvedTaxBreakdown: TaxBreakdownLine[] = Array.isArray(payload.taxBreakdown)
-    ? payload.taxBreakdown
-    : [];
-
-  let computedPreLoyalty = Math.max(
-    0,
-    Number(
-      (
-        subtotal -
-        itemDiscountsTotal -
-        orderDiscountAmount +
-        (taxCurrency.taxInclusive ? 0 : resolvedTaxAmount)
-      ).toFixed(2),
-    ),
-  );
-  let totalAmount = rawTotalAmount;
-
-  if (taxCurrency.taxEnabled) {
-    const dbServices = (
-      db.prepare('SELECT id, category_id FROM services').all() as Array<{
-        id: string;
-        category_id: string;
-      }>
-    ).map((r) => ({ id: r.id, categoryId: r.category_id }) as PrintService);
-    const dbCategories = (
-      db.prepare('SELECT id, name, sort_order FROM categories').all() as Array<{
-        id: string;
-        name: string;
-        sort_order: number;
-      }>
-    ).map((r) => ({ id: r.id, name: r.name, sortOrder: r.sort_order }) as ServiceCategory);
-
-    const serverOrderTotals = calculateOrderTotals(
-      payload.items,
-      payload.orderDiscountType || 'none',
-      orderDiscountValue,
-      taxCurrency,
-      {
-        regionId: payload.taxRegionId !== undefined ? payload.taxRegionId : undefined,
-        services: dbServices,
-        categories: dbCategories,
-      },
+  // Validate and normalize every line item server-side so tampered discounts/subtotals cannot bypass totals.
+  const normalizedItems: CartItem[] = payload.items.map((item, idx) => {
+    if (!item || typeof item !== 'object') {
+      throw new HttpError(400, `Line item #${idx + 1} is invalid.`);
+    }
+    const unitPrice = parseFiniteNumber(item.unitPrice, `Item #${idx + 1} unitPrice`, {
+      min: 0,
+      max: 1_000_000_000,
+    });
+    const effectiveQuantity = parseFiniteNumber(
+      item.effectiveQuantity,
+      `Item #${idx + 1} effectiveQuantity`,
+      { min: 0.0001, max: 1_000_000 },
     );
-    resolvedTaxAmount = serverOrderTotals.taxAmount;
-    resolvedTaxRegionId = serverOrderTotals.taxRegionId;
-    resolvedTaxRegionName = serverOrderTotals.taxRegionName;
-    resolvedTaxRatePercent = serverOrderTotals.effectiveTaxRatePercent;
-    resolvedTaxBreakdown = serverOrderTotals.taxBreakdown;
-    computedPreLoyalty = serverOrderTotals.totalAmount;
-    totalAmount = serverOrderTotals.totalAmount;
-  }
+    const minLineSubtotal = roundAmount(unitPrice * effectiveQuantity, taxCurrency);
+    const rawLineSubtotal =
+      item.lineSubtotal !== undefined && item.lineSubtotal !== null
+        ? parseFiniteNumber(item.lineSubtotal, `Item #${idx + 1} lineSubtotal`, {
+            min: 0,
+            max: 1_000_000_000,
+          })
+        : minLineSubtotal;
+    const lineSubtotal =
+      item.pricingMethod === 'formula'
+        ? roundAmount(rawLineSubtotal, taxCurrency)
+        : Math.max(minLineSubtotal, roundAmount(rawLineSubtotal, taxCurrency));
+
+    const discountType: CartItem['discountType'] =
+      item.discountType === 'percent' || item.discountType === 'fixed'
+        ? item.discountType
+        : 'none';
+    const discountValue = parseFiniteNumber(item.discountValue, `Item #${idx + 1} discountValue`, {
+      min: 0,
+      max: discountType === 'percent' ? 100 : 1_000_000_000,
+      fallback: 0,
+    });
+    const baseItem = {
+      ...item,
+      unitPrice,
+      effectiveQuantity,
+      lineSubtotal,
+      discountType,
+      discountValue,
+    };
+    const itemTotals = calculateCartItemTotals(baseItem, taxCurrency);
+    return {
+      ...baseItem,
+      lineDiscount: itemTotals.lineDiscount,
+      lineTotal: itemTotals.lineTotal,
+    };
+  });
+
+  const dbServices = (
+    db.prepare('SELECT id, category_id FROM services').all() as Array<{
+      id: string;
+      category_id: string;
+    }>
+  ).map((r) => ({ id: r.id, categoryId: r.category_id }) as PrintService);
+  const dbCategories = (
+    db.prepare('SELECT id, name, sort_order FROM categories').all() as Array<{
+      id: string;
+      name: string;
+      sort_order: number;
+    }>
+  ).map((r) => ({ id: r.id, name: r.name, sortOrder: r.sort_order }) as ServiceCategory);
+
+  const serverOrderTotals = calculateOrderTotals(
+    normalizedItems,
+    orderDiscountType,
+    orderDiscountValue,
+    taxCurrency,
+    {
+      regionId: payload.taxRegionId !== undefined ? payload.taxRegionId : undefined,
+      services: dbServices,
+      categories: dbCategories,
+    },
+  );
+
+  const subtotal = serverOrderTotals.subtotal;
+  const itemDiscountsTotal = serverOrderTotals.itemDiscountsTotal;
+  const orderDiscountAmount = serverOrderTotals.orderDiscountAmount;
+  const resolvedTaxAmount = serverOrderTotals.taxAmount;
+  const resolvedTaxRegionId = serverOrderTotals.taxRegionId;
+  const resolvedTaxRegionName = serverOrderTotals.taxRegionName;
+  const resolvedTaxRatePercent = serverOrderTotals.effectiveTaxRatePercent;
+  const resolvedTaxBreakdown = serverOrderTotals.taxBreakdown;
+  const computedPreLoyalty = serverOrderTotals.totalAmount;
+  let totalAmount = serverOrderTotals.totalAmount;
 
   let loyaltyPointsRedeemed = 0;
   let loyaltyDiscountAmount = 0;
@@ -288,6 +357,9 @@ export function applyTransactionCreation(
     }
 
     if (payload.type === 'sale') {
+      if (nonCashPaymentsTotal > totalAmount + 0.01) {
+        throw new HttpError(400, 'Non-cash payment tenders cannot exceed the transaction total.');
+      }
       const tendered = hasPayments ? sumPayments : rawAmountPaid;
       amountPaid = Number(Math.min(totalAmount, tendered).toFixed(2));
       changeAmount = Math.max(0, Number((tendered - totalAmount).toFixed(2)));
@@ -334,10 +406,10 @@ export function applyTransactionCreation(
       payload.cashierId || actorId,
       optionalString(payload.cashierName, 120, actorName) || actorName,
       payload.shiftId || null,
-      JSON.stringify(payload.items),
+      JSON.stringify(normalizedItems),
       subtotal,
       itemDiscountsTotal,
-      payload.orderDiscountType || 'none',
+      orderDiscountType,
       orderDiscountValue,
       orderDiscountAmount,
       resolvedTaxAmount,
@@ -356,7 +428,7 @@ export function applyTransactionCreation(
     );
 
     if (payload.type === 'sale') {
-      const items = payload.items as CartItem[];
+      const items = normalizedItems;
 
       const deductedInventoryIds = new Set<string>();
       for (const item of items) {
@@ -472,13 +544,17 @@ export function applyTransactionCreation(
           .filter((p) => p && p.methodType === 'cash')
           .reduce((s, p) => s + Math.max(0, safeFinite(p.amount, 0)), 0);
         const netCashAdded = hasPayments
-          ? Math.max(0, Number((cashPaid - changeAmount).toFixed(2)))
+          ? Math.min(amountPaid, Math.max(0, Number((cashPaid - changeAmount).toFixed(2))))
           : amountPaid;
-        const electronicPaid = Number(
+        const rawElectronicPaid = Number(
           safePayments
             .filter((p) => p && p.methodType !== 'cash' && p.methodType !== 'credit_balance')
             .reduce((s, p) => s + Math.max(0, safeFinite(p.amount, 0)), 0)
             .toFixed(2),
+        );
+        const electronicPaid = Math.min(
+          Math.max(0, Number((amountPaid - netCashAdded).toFixed(2))),
+          rawElectronicPaid,
         );
 
         db.prepare(`
@@ -555,17 +631,7 @@ posRouter.post(
     if (!payload.clientMutationId || !Array.isArray(payload.items) || payload.items.length === 0) {
       return res.status(400).json({ error: 'Transaction items and clientMutationId are required.' });
     }
-    const hasDiscounts =
-      safeFinite(payload.orderDiscountAmount, 0) > 0 ||
-      (payload.orderDiscountType &&
-        payload.orderDiscountType !== 'none' &&
-        safeFinite(payload.orderDiscountValue, 0) > 0) ||
-      payload.items.some(
-        (i) =>
-          safeFinite(i?.lineDiscount, 0) > 0 ||
-          (i?.discountType && i.discountType !== 'none' && safeFinite(i.discountValue, 0) > 0),
-      );
-    if (hasDiscounts && !userHasPermission(req.authUser, 'apply_discounts')) {
+    if (transactionHasDiscounts(payload) && !userHasPermission(req.authUser, 'apply_discounts')) {
       return res.status(403).json({
         error: 'Permission denied (apply_discounts). Ask the store owner to enable discounts for your role.',
         requiredPermission: 'apply_discounts',
@@ -576,10 +642,20 @@ posRouter.post(
   },
 );
 
-posRouter.delete('/transactions/:id/held', requireAuth, (req: AuthenticatedRequest, res) => {
-  db.prepare("DELETE FROM transactions WHERE id = ? AND type = 'held'").run(String(req.params.id));
-  res.json({ ok: true });
-});
+posRouter.delete(
+  '/transactions/:id/held',
+  requireAuth,
+  requirePermission('pos_checkout', []),
+  (req: AuthenticatedRequest, res) => {
+    const info = db
+      .prepare("DELETE FROM transactions WHERE id = ? AND type = 'held'")
+      .run(String(req.params.id));
+    if (info.changes === 0) {
+      return res.status(404).json({ error: 'Held order not found.' });
+    }
+    return res.json({ ok: true });
+  },
+);
 
 posRouter.post(
   '/transactions/:id/void',
@@ -660,11 +736,20 @@ posRouter.post(
           `).run(paidAmount, pointsEarned, pointsRedeemed, balanceDue, existing.customer_id);
         }
 
-        const saleDeductions = db
+        const receiptRef = String(existing.receipt_number || '');
+        const txCreatedAt = String(existing.created_at || '');
+        let saleDeductions = db
           .prepare(
-            "SELECT * FROM stock_movements WHERE reference_type = 'sale' AND reference = ? AND movement_type = 'sale_deduction'",
+            "SELECT * FROM stock_movements WHERE reference_type = 'sale' AND reference = ? AND movement_type = 'sale_deduction' AND created_at = ?",
           )
-          .all(String(existing.receipt_number || '')) as Array<Record<string, unknown>>;
+          .all(receiptRef, txCreatedAt) as Array<Record<string, unknown>>;
+        if (saleDeductions.length === 0) {
+          saleDeductions = db
+            .prepare(
+              "SELECT * FROM stock_movements WHERE reference_type = 'sale' AND reference = ? AND movement_type = 'sale_deduction'",
+            )
+            .all(receiptRef) as Array<Record<string, unknown>>;
+        }
 
         for (const mov of saleDeductions) {
           const itemId = String(mov.inventory_item_id || '');
@@ -841,8 +926,24 @@ posRouter.post(
   const now = new Date().toISOString();
   const total = parseFiniteNumber(j.totalAmount, 'Total amount', { min: 0, fallback: 0 });
   const deposit = parseFiniteNumber(j.depositAmount, 'Deposit amount', { min: 0, fallback: 0 });
-  const remaining = Math.max(0, Number((total - deposit).toFixed(2)));
-  const paymentStatus = deposit >= total && total > 0 ? 'paid' : deposit > 0 ? 'partial' : 'unpaid';
+  const clampedDeposit = total > 0 ? Math.min(total, deposit) : deposit;
+  const remaining = Math.max(0, Number((total - clampedDeposit).toFixed(2)));
+  const computedPaymentStatus =
+    clampedDeposit >= total && total > 0 ? 'paid' : clampedDeposit > 0 ? 'partial' : 'unpaid';
+  const productionStatus =
+    typeof j.productionStatus === 'string' && j.productionStatus.trim()
+      ? j.productionStatus.trim()
+      : 'pending';
+  if (!ALLOWED_PRODUCTION_STATUSES.has(productionStatus)) {
+    return res.status(400).json({ error: 'Invalid print job productionStatus.' });
+  }
+  const paymentStatus =
+    typeof j.paymentStatus === 'string' && j.paymentStatus.trim()
+      ? j.paymentStatus.trim()
+      : computedPaymentStatus;
+  if (!ALLOWED_PAYMENT_STATUSES.has(paymentStatus)) {
+    return res.status(400).json({ error: 'Invalid print job paymentStatus.' });
+  }
 
   db.prepare(`
     INSERT INTO print_jobs (
@@ -863,16 +964,16 @@ posRouter.post(
     JSON.stringify(Array.isArray(j.attachmentNames) ? j.attachmentNames : []),
     optionalString(j.instructions, 800),
     optionalString(j.assignedOperator, 120, req.authUser!.fullName) || req.authUser!.fullName,
-    j.productionStatus || 'pending',
-    j.paymentStatus || paymentStatus,
+    productionStatus,
+    paymentStatus,
     total,
-    deposit,
+    clampedDeposit,
     remaining,
     j.estimatedCompletion || new Date(Date.now() + 3600000 * 4).toISOString(),
     j.deadline || new Date(Date.now() + 3600000 * 24).toISOString(),
     JSON.stringify([
       {
-        status: j.productionStatus || 'pending',
+        status: productionStatus,
         changedBy: req.authUser!.fullName,
         note: 'Job order logged',
         timestamp: now,
@@ -906,6 +1007,17 @@ posRouter.patch(
     note,
   } = body;
 
+  if (productionStatus !== undefined) {
+    if (typeof productionStatus !== 'string' || !ALLOWED_PRODUCTION_STATUSES.has(productionStatus)) {
+      return res.status(400).json({ error: 'Invalid print job productionStatus.' });
+    }
+  }
+  if (paymentStatus !== undefined) {
+    if (typeof paymentStatus !== 'string' || !ALLOWED_PAYMENT_STATUSES.has(paymentStatus)) {
+      return res.status(400).json({ error: 'Invalid print job paymentStatus.' });
+    }
+  }
+
   const now = new Date().toISOString();
   const history = parseJsonSafe<Array<Record<string, unknown>>>(existing.history_json as string, []);
   if (typeof productionStatus === 'string' && productionStatus && productionStatus !== existing.production_status) {
@@ -918,11 +1030,20 @@ posRouter.patch(
   }
 
   const total = safeFinite(existing.total_amount, 0);
-  const nextDeposit =
+  const rawNextDeposit =
     depositAmount !== undefined
       ? parseFiniteNumber(depositAmount, 'Deposit amount', { min: 0, max: 1_000_000_000 })
       : safeFinite(existing.deposit_amount, 0);
+  const nextDeposit = total > 0 ? Math.min(total, rawNextDeposit) : rawNextDeposit;
   const nextRemaining = Math.max(0, Number((total - nextDeposit).toFixed(2)));
+  const inferredPaymentStatus =
+    depositAmount !== undefined && paymentStatus === undefined
+      ? nextDeposit >= total && total > 0
+        ? 'paid'
+        : nextDeposit > 0
+          ? 'partial'
+          : 'unpaid'
+      : undefined;
 
   db.prepare(`
     UPDATE print_jobs
@@ -931,9 +1052,9 @@ posRouter.patch(
     WHERE id = ?
   `).run(
     productionStatus ?? existing.production_status,
-    paymentStatus ?? existing.payment_status,
-    assignedOperator ?? existing.assigned_operator,
-    instructions ?? existing.instructions,
+    paymentStatus ?? inferredPaymentStatus ?? existing.payment_status,
+    assignedOperator !== undefined ? optionalString(assignedOperator, 120) : existing.assigned_operator,
+    instructions !== undefined ? optionalString(instructions, 800) : existing.instructions,
     nextDeposit,
     nextRemaining,
     JSON.stringify(history),
@@ -1015,29 +1136,48 @@ posRouter.post(
     min: 0.01,
     max: 1_000_000_000,
   });
+  const shiftId = typeof req.body?.shiftId === 'string' ? req.body.shiftId.trim() : '';
 
-  const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!cust) return res.status(404).json({ error: 'Customer not found.' });
+  const result = db.transaction(() => {
+    const cust = db.prepare('SELECT * FROM customers WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!cust) {
+      throw new HttpError(404, 'Customer not found.');
+    }
 
-  const currentBal = safeFinite(cust.outstanding_balance, 0);
-  const applied = Math.min(currentBal, amount);
-  const nextBal = Math.max(0, Number((currentBal - applied).toFixed(2)));
-  db.prepare('UPDATE customers SET outstanding_balance = ?, total_spent = total_spent + ? WHERE id = ?').run(
-    nextBal,
-    applied,
-    id,
-  );
-  writeAuditLog(
-    req.authUser!.id,
-    req.authUser!.fullName,
-    'CUSTOMER_BALANCE_PAYMENT',
-    'customer',
-    id,
-    `Collected ${applied} toward balance of ${cust.name}`,
-  );
-  return res.json({ id, outstandingBalance: nextBal });
+    const currentBal = safeFinite(cust.outstanding_balance, 0);
+    if (currentBal <= 0) {
+      throw new HttpError(400, 'Customer has no outstanding balance.');
+    }
+    const applied = Math.min(currentBal, amount);
+    const nextBal = Math.max(0, Number((currentBal - applied).toFixed(2)));
+    const nextTotalSpent = Number((safeFinite(cust.total_spent, 0) + applied).toFixed(2));
+    db.prepare('UPDATE customers SET outstanding_balance = ?, total_spent = ? WHERE id = ?').run(
+      nextBal,
+      nextTotalSpent,
+      id,
+    );
+    if (shiftId) {
+      db.prepare(`
+        UPDATE cashier_shifts
+        SET cash_sales = ROUND(cash_sales + ?, 2),
+            expected_cash = ROUND(expected_cash + ?, 2)
+        WHERE id = ? AND status = 'open'
+      `).run(applied, applied, shiftId);
+    }
+    writeAuditLog(
+      req.authUser!.id,
+      req.authUser!.fullName,
+      'CUSTOMER_BALANCE_PAYMENT',
+      'customer',
+      id,
+      `Collected ${applied} toward balance of ${cust.name}`,
+    );
+    return { id, outstandingBalance: nextBal, totalSpent: nextTotalSpent };
+  })();
+
+  return res.json(result);
 });
 
 posRouter.post(
@@ -1067,6 +1207,14 @@ posRouter.post(
     expenseDate,
     now,
   );
+  writeAuditLog(
+    req.authUser!.id,
+    req.authUser!.fullName,
+    'EXPENSE_RECORDED',
+    'expense',
+    id,
+    `${category} · ${description} · ${amount}`,
+  );
   return res.status(201).json({
     id,
     category,
@@ -1085,8 +1233,20 @@ posRouter.delete(
   requireAuth,
   requirePermission('manage_expenses', ['admin', 'manager']),
   (req: AuthenticatedRequest, res) => {
-    db.prepare('DELETE FROM expenses WHERE id = ?').run(String(req.params.id));
-    res.json({ ok: true });
+    const id = String(req.params.id);
+    const info = db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+    if (info.changes === 0) {
+      return res.status(404).json({ error: 'Expense record not found.' });
+    }
+    writeAuditLog(
+      req.authUser!.id,
+      req.authUser!.fullName,
+      'EXPENSE_DELETED',
+      'expense',
+      id,
+      `Deleted expense ${id}`,
+    );
+    return res.json({ ok: true });
   },
 );
 

@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "engines": {
     "node": ">=22.12.0"
   },
@@ -11,7 +12,12 @@
     "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-electron release server.js",
+    "desktop:build:server": "node scripts/build-electron-server.mjs",
+    "desktop:preview": "npm run build && npm run desktop:build:server && npx electron .",
+    "desktop:build:exe": "npm run build && npm run desktop:build:server && npx electron-builder --win --config electron-builder.json",
+    "mobile:sync": "npm run build && npx cap sync android && node scripts/android-post-sync.mjs",
+    "mobile:build:apk": "npm run mobile:sync && node scripts/android-build-apk.mjs",
     "lint": "tsc --noEmit && oxlint -c .oxlintrc.json .",
     "typecheck": "tsc --noEmit",
     "check:consistency": "tsx scripts/consistency-check.ts",

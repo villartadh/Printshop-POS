@@ -8,6 +8,10 @@
   },
   "ignorePatterns": [
     "dist/**",
+    "dist-electron/**",
+    "release/**",
+    "android/**",
+    ".bubblewrap/**",
     "dev-dist/**",
     "node_modules/**",
     "coverage/**",

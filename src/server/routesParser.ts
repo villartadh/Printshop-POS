@@ -528,7 +528,7 @@ function parseRouterFile(
 
 export function parseRoutesFromFile(
   entryRelativePath = 'src/server/routes.ts',
-  projectRoot = process.cwd(),
+  projectRoot = process.env.PRINTSHOP_ROOT_DIR || process.cwd(),
 ): ParsedRoutesResult {
   const rootDir = path.resolve(projectRoot);
   const absEntry = path.resolve(rootDir, entryRelativePath);

@@ -7,7 +7,7 @@ import {
   type AuthenticatedRequest,
 } from '../auth.ts';
 import { applyInventoryAdjustment } from './inventoryRoutes.ts';
-import { applyTransactionCreation } from './posRoutes.ts';
+import { applyTransactionCreation, transactionHasDiscounts } from './posRoutes.ts';
 import {
   acknowledgeAllCriticalAlertEvents,
   acknowledgeCriticalAlertEvent,
@@ -38,8 +38,12 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
         if (!userHasPermission(req.authUser, 'pos_checkout')) {
           throw new Error('Permission denied (pos_checkout).');
         }
+        const txnPayload = mut.payload as Transaction;
+        if (transactionHasDiscounts(txnPayload) && !userHasPermission(req.authUser, 'apply_discounts')) {
+          throw new Error('Permission denied (apply_discounts).');
+        }
         const out = applyTransactionCreation(
-          mut.payload as Transaction,
+          txnPayload,
           req.authUser!.id,
           req.authUser!.fullName,
         );
@@ -73,7 +77,8 @@ adminRouter.post('/sync/batch', requireAuth, (req: AuthenticatedRequest, res) =>
       } else {
         results.push({
           clientMutationId: mut.clientMutationId,
-          status: 'applied',
+          status: 'error',
+          error: `Unsupported offline mutation type: ${String(mut?.type || 'unknown')}`,
         });
       }
     } catch (err) {
@@ -158,12 +163,15 @@ adminRouter.get(
   },
 );
 
-adminRouter.get('/alerts/critical-config', requireAuth, (_req, res) => {
-  const config = getCriticalAlertConfig();
+adminRouter.get('/alerts/critical-config', requireAuth, (req: AuthenticatedRequest, res) => {
+  const rawConfig = getCriticalAlertConfig();
+  const config = userHasPermission(req.authUser, 'manage_settings')
+    ? rawConfig
+    : { ...rawConfig, recipientEmails: [] };
   res.json({
     config,
     smtpConfigured: isSmtpConfigured(),
-    scheduleStatus: evaluateOffHoursScheduleWindow(config),
+    scheduleStatus: evaluateOffHoursScheduleWindow(rawConfig),
     serverTime: new Date().toISOString(),
   });
 });

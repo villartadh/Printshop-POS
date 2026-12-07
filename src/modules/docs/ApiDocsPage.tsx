@@ -17,7 +17,7 @@ import {
   Table2,
   Unlock,
 } from 'lucide-react';
-import { apiRequest, getMemoryToken } from '../../services/apiClient.ts';
+import { apiRequest, getMemoryToken, resolveApiUrl } from '../../services/apiClient.ts';
 import type {
   ApiDocsResponse,
   ApiEndpointDoc,
@@ -349,7 +349,7 @@ export const ApiDocsPage: React.FC<ApiDocsPageProps> = ({ standalone = false, on
         headers['Content-Type'] = 'application/json';
         init.body = requestBodyDraft;
       }
-      const res = await fetch(resolvedPath, init);
+      const res = await fetch(resolveApiUrl(resolvedPath), init);
       const text = await res.text();
       let formatted = text;
       try {

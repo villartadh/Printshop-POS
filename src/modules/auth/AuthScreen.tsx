@@ -1,43 +1,26 @@
 import React, { useState } from 'react';
-import { Code2, KeyRound, Lock, Printer, ShieldCheck, UserCheck } from 'lucide-react';
+import { KeyRound, Lock, Printer, ShieldCheck, UserCheck } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
-import { Button, Card, Input, Select } from '../../components/ui/Primitives.tsx';
+import { Button, Card, Input } from '../../components/ui/Primitives.tsx';
 import { ThemeSwitcher } from '../../components/ui/ThemeSwitcher.tsx';
 
-interface AuthScreenProps {
-  onOpenApiDocs?: () => void;
-}
-
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
+export const AuthScreen: React.FC = () => {
   const {
     needsSetup,
-    quickUsers,
     settings,
     setupAdmin,
     loginWithPassword,
     loginWithPin,
   } = useApp();
 
-  const safeQuickUsers = Array.isArray(quickUsers) ? quickUsers : [];
-  const [mode, setMode] = useState<'password' | 'pin' | 'recovery'>(
-    safeQuickUsers.some((u) => u.hasPin) ? 'pin' : 'password',
-  );
+  const [mode, setMode] = useState<'password' | 'pin' | 'recovery'>('password');
   const [username, setUsername] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [pin, setPin] = useState('');
-  const [selectedUserId, setSelectedUserId] = useState('__auto__');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const pinUsers = safeQuickUsers.filter((u) => u.hasPin);
-  const effectivePinUserId =
-    selectedUserId === '__auto__'
-      ? ''
-      : selectedUserId && pinUsers.some((u) => u.id === selectedUserId)
-        ? selectedUserId
-        : '';
 
   const handleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,10 +51,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
   const handlePinLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pin) return;
+    if (!username.trim()) {
+      setError('Enter your username or email to sign in with your cashier PIN.');
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
-      await loginWithPin(effectivePinUserId || null, pin);
+      await loginWithPin(null, pin, username.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid PIN.');
       setPin('');
@@ -123,7 +110,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
           <p className="mt-3 text-sm text-slate-300 leading-relaxed">
             {needsSetup
               ? 'Create your primary owner account and optional quick cashier PIN to unlock counter checkout, dynamic print pricing, and production job tracking.'
-              : 'Sign in with your account credentials or switch cashiers using your 4 to 6 digit terminal PIN.'}
+              : 'Sign in with your account credentials or switch cashiers using your username and 4 to 6 digit terminal PIN.'}
           </p>
         </div>
 
@@ -136,16 +123,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
             <span aria-hidden="true">·</span>
             <span>Offline-ready terminal</span>
           </div>
-          {onOpenApiDocs && (
-            <button
-              type="button"
-              onClick={onOpenApiDocs}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-200 hover:text-white underline-offset-4 hover:underline cursor-pointer"
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              <span>Developer API Docs</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -219,22 +196,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
           ) : (
             <Card className="p-6 sm:p-7">
               <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg mb-5">
-                {pinUsers.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('pin');
-                      setError(null);
-                    }}
-                    className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                      mode === 'pin'
-                        ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
-                        : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
-                    }`}
-                  >
-                    Cashier PIN
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -249,6 +210,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
                 >
                   Password Sign In
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('pin');
+                    setError(null);
+                  }}
+                  className={`flex-1 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    mode === 'pin'
+                      ? 'bg-[var(--pos-surface)] text-[var(--pos-text)] shadow-xs'
+                      : 'text-[var(--pos-text-muted)] hover:text-[var(--pos-text)]'
+                  }`}
+                >
+                  Cashier PIN
+                </button>
               </div>
 
               {error && (
@@ -257,19 +232,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onOpenApiDocs }) => {
                 </div>
               )}
 
-              {mode === 'pin' && pinUsers.length > 0 && (
+              {mode === 'pin' && (
                 <form onSubmit={handlePinLogin} className="space-y-4">
-                  <Select
-                    label="Select Operator"
-                    value={selectedUserId}
-                    onChange={(e) => setSelectedUserId(e.target.value)}
-                    options={[
-                      { value: '__auto__', label: 'Auto-detect staff from PIN' },
-                      ...pinUsers.map((u) => ({
-                        value: u.id,
-                        label: `${u.fullName} (${u.role})`,
-                      })),
-                    ]}
+                  <Input
+                    label="Username or Email"
+                    leftIcon={<UserCheck className="w-4 h-4" />}
+                    placeholder="Enter your username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    required
                   />
 
                   <div>

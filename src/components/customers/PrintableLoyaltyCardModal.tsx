@@ -11,6 +11,7 @@ import {
   formatCurrency,
 } from '../../shared/pricingEngine.ts';
 import type { BrandingConfig, Customer, TaxAndCurrencyConfig } from '../../shared/types.ts';
+import { escapeHtml } from '../../shared/escapeHtml.ts';
 import { Button, Select } from '../ui/Primitives.tsx';
 import { Modal } from '../ui/Overlays.tsx';
 import { QrCodeSvg } from '../ui/QrCodeSvg.tsx';
@@ -155,7 +156,7 @@ export const PrintableLoyaltyCardModal: React.FC<PrintableLoyaltyCardModalProps>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Loyalty Card — ${activeCustomer.name}</title>
+  <title>Loyalty Card — ${escapeHtml(activeCustomer.name)}</title>
   <style>
     * { box-sizing: border-box; }
     body {

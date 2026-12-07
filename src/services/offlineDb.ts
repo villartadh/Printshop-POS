@@ -96,6 +96,25 @@ export async function loadOfflineSnapshot<T>(key: string): Promise<T | null> {
   }
 }
 
+export async function removeOfflineSnapshot(key: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('kv', 'readwrite');
+      const store = tx.objectStore('kv');
+      store.delete(key);
+      if (!key.startsWith(SNAPSHOT_META_PREFIX)) {
+        store.delete(`${SNAPSHOT_META_PREFIX}${key}`);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    emitOfflineDbChange();
+  } catch {
+    // Graceful degradation when IndexedDB is unavailable
+  }
+}
+
 export async function enqueueOfflineMutation(mutation: OfflineMutation): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {

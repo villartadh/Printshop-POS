@@ -1,0 +1,11 @@
+{
+  "appId": "com.printshop.pos",
+  "appName": "Printshop POS",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

@@ -93,9 +93,13 @@ export const ReorderRequestModal: React.FC<ReorderRequestModalProps> = ({
     [inventory],
   );
 
+  const baseRequestRows = useMemo<ReorderRequestItem[]>(
+    () => buildReorderRequestList(inventory, scope, forecastsByItemId),
+    [inventory, scope, forecastsByItemId],
+  );
+
   const requestRows = useMemo<ReorderRequestItem[]>(() => {
-    const base = buildReorderRequestList(inventory, scope, forecastsByItemId);
-    return base.map((row) => {
+    return baseRequestRows.map((row) => {
       const override = qtyOverrides[row.inventoryItemId];
       const orderQty =
         override !== undefined && Number.isFinite(override) && override >= 0
@@ -107,12 +111,17 @@ export const ReorderRequestModal: React.FC<ReorderRequestModalProps> = ({
         estimatedCost: Number((orderQty * row.unitCost).toFixed(2)),
       };
     });
-  }, [inventory, scope, forecastsByItemId, qtyOverrides]);
+  }, [baseRequestRows, qtyOverrides]);
+
+  const baseItemIdsKey = useMemo(
+    () => baseRequestRows.map((r) => r.inventoryItemId).join('|'),
+    [baseRequestRows],
+  );
 
   useEffect(() => {
     if (!open) return;
-    setSelectedIds(new Set(requestRows.map((r) => r.inventoryItemId)));
-  }, [open, scope, inventory.length]);
+    setSelectedIds(new Set(baseItemIdsKey ? baseItemIdsKey.split('|') : []));
+  }, [open, scope, baseItemIdsKey]);
 
   const hasOverrides = Object.keys(qtyOverrides).length > 0;
 

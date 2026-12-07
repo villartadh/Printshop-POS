@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -38,6 +38,7 @@ import {
   getDefaultServiceSelection,
   recalculateCartItemQuantity,
 } from '../../shared/pricingEngine.ts';
+import { generateFreshMutationId } from '../../shared/offlineSyncModel.ts';
 import type {
   CartItem,
   PaymentEntry,
@@ -140,17 +141,41 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     [transactions],
   );
 
-  // Apply customer group discount automatically when selecting customer
+  const autoCustomerDiscountRef = useRef<{ customerId: string; rate: number } | null>(null);
+  const orderDiscountRef = useRef({ type: orderDiscountType, value: orderDiscountValue });
+  orderDiscountRef.current = { type: orderDiscountType, value: orderDiscountValue };
+
+  // Apply or clear automatic customer group discount cleanly when switching customers
   useEffect(() => {
-    if (
-      canApplyDiscounts &&
-      selectedCustomer &&
-      selectedCustomer.discountPercent > 0 &&
-      orderDiscountType === 'none'
-    ) {
-      setOrderDiscountType('percent');
-      setOrderDiscountValue(selectedCustomer.discountPercent);
+    const prevAuto = autoCustomerDiscountRef.current;
+    const currentDiscount = orderDiscountRef.current;
+
+    if (canApplyDiscounts && selectedCustomer && selectedCustomer.discountPercent > 0) {
+      const canApplyAuto =
+        currentDiscount.type === 'none' ||
+        (prevAuto !== null &&
+          currentDiscount.type === 'percent' &&
+          currentDiscount.value === prevAuto.rate);
+      if (canApplyAuto) {
+        setOrderDiscountType('percent');
+        setOrderDiscountValue(selectedCustomer.discountPercent);
+        autoCustomerDiscountRef.current = {
+          customerId: selectedCustomer.id,
+          rate: selectedCustomer.discountPercent,
+        };
+      }
+      return;
     }
+
+    if (
+      prevAuto &&
+      currentDiscount.type === 'percent' &&
+      currentDiscount.value === prevAuto.rate
+    ) {
+      setOrderDiscountType('none');
+      setOrderDiscountValue(0);
+    }
+    autoCustomerDiscountRef.current = null;
   }, [selectedCustomer, canApplyDiscounts]);
 
   const orderTotals = useMemo(
@@ -351,13 +376,109 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     }
   };
 
+  const generateReceiptNumber = (prefix: 'OR' | 'QT' | 'HLD') => {
+    const stamp = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+    const suffix = Math.random().toString(36).slice(2, 8).toUpperCase();
+    return `${prefix}-${stamp}-${suffix}`;
+  };
+
+  const handleSaveOrder = useCallback(
+    async (type: 'held' | 'quotation') => {
+      if (cart.length === 0 || !session) return;
+      const customerReference = buildCustomerReference(selectedCustomer);
+      const txn: Transaction = {
+        id: generateFreshMutationId('txn'),
+        receiptNumber: generateReceiptNumber(type === 'quotation' ? 'QT' : 'HLD'),
+        clientMutationId: generateFreshMutationId('mut'),
+        type,
+        customerId: customerReference.customerId,
+        customerName: customerReference.name,
+        customerReference,
+        loyaltyPointsEarned: calculateLoyaltyPoints(orderTotals.totalAmount, {
+          transactionType: type,
+          hasCustomer: Boolean(customerReference.customerId),
+        }),
+        cashierId: session.user.id,
+        cashierName: session.user.fullName,
+        shiftId: activeShift?.id || null,
+        items: cart,
+        subtotal: orderTotals.subtotal,
+        itemDiscountsTotal: orderTotals.itemDiscountsTotal,
+        orderDiscountType,
+        orderDiscountValue,
+        orderDiscountAmount: orderTotals.orderDiscountAmount,
+        taxAmount: orderTotals.taxAmount,
+        taxRegionId: orderTotals.taxRegionId,
+        taxRegionName: orderTotals.taxRegionName,
+        taxRatePercent: orderTotals.effectiveTaxRatePercent,
+        taxBreakdown: orderTotals.taxBreakdown,
+        totalAmount: orderTotals.totalAmount,
+        amountPaid: 0,
+        changeAmount: 0,
+        balanceDue: orderTotals.totalAmount,
+        paymentStatus: 'unpaid',
+        payments: [],
+        notes: orderNotes,
+        syncStatus: 'synced',
+        createdAt: new Date().toISOString(),
+      };
+      try {
+        const res = await submitTransaction(txn);
+        setCart([]);
+        setOrderNotes('');
+        setNoteOpen(false);
+        setOrderDiscountType('none');
+        setOrderDiscountValue(0);
+        autoCustomerDiscountRef.current = null;
+        setSelectedTaxRegionId(taxCurr.activeRegionId || '');
+        setMobileCartOpen(false);
+        if (type === 'quotation') {
+          setReceiptIsDraft(false);
+          setReceiptTxn(res.transaction);
+          notify('Quotation saved.', 'success');
+        } else {
+          notify('Order placed on hold.', 'info');
+        }
+      } catch (err) {
+        notify(
+          err instanceof Error ? err.message : 'Unable to save order. Please try again.',
+          'error',
+        );
+      }
+    },
+    [
+      activeShift?.id,
+      cart,
+      notify,
+      orderDiscountType,
+      orderDiscountValue,
+      orderNotes,
+      orderTotals,
+      selectedCustomer,
+      session,
+      submitTransaction,
+      taxCurr.activeRegionId,
+    ],
+  );
+
   // Keyboard shortcuts for Desktop POS productivity (F4, F7, F8, F9, F10, F12)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
       if (e.key === 'F4') {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === 'F7') {
+        return;
+      }
+      if (isEditableTarget) return;
+      if (e.key === 'F7') {
         e.preventDefault();
         setCustomItemOpen(true);
       } else if (e.key === 'F8') {
@@ -380,63 +501,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cart.length, canApplyDiscounts]);
-
-  const handleSaveOrder = async (type: 'held' | 'quotation') => {
-    if (cart.length === 0 || !session) return;
-    const customerReference = buildCustomerReference(selectedCustomer);
-    const txn: Transaction = {
-      id: `txn_${Date.now()}`,
-      receiptNumber: `${type === 'quotation' ? 'QT' : 'HLD'}-${Date.now().toString().slice(-6)}`,
-      clientMutationId: `mut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      type,
-      customerId: customerReference.customerId,
-      customerName: customerReference.name,
-      customerReference,
-      loyaltyPointsEarned: calculateLoyaltyPoints(orderTotals.totalAmount, {
-        transactionType: type,
-        hasCustomer: Boolean(customerReference.customerId),
-      }),
-      cashierId: session.user.id,
-      cashierName: session.user.fullName,
-      shiftId: activeShift?.id || null,
-      items: cart,
-      subtotal: orderTotals.subtotal,
-      itemDiscountsTotal: orderTotals.itemDiscountsTotal,
-      orderDiscountType,
-      orderDiscountValue,
-      orderDiscountAmount: orderTotals.orderDiscountAmount,
-      taxAmount: orderTotals.taxAmount,
-      taxRegionId: orderTotals.taxRegionId,
-      taxRegionName: orderTotals.taxRegionName,
-      taxRatePercent: orderTotals.effectiveTaxRatePercent,
-      taxBreakdown: orderTotals.taxBreakdown,
-      totalAmount: orderTotals.totalAmount,
-      amountPaid: 0,
-      changeAmount: 0,
-      balanceDue: orderTotals.totalAmount,
-      paymentStatus: 'unpaid',
-      payments: [],
-      notes: orderNotes,
-      syncStatus: 'synced',
-      createdAt: new Date().toISOString(),
-    };
-    const res = await submitTransaction(txn);
-    setCart([]);
-    setOrderNotes('');
-    setNoteOpen(false);
-    setOrderDiscountType('none');
-    setOrderDiscountValue(0);
-    setSelectedTaxRegionId(taxCurr.activeRegionId || '');
-    setMobileCartOpen(false);
-    if (type === 'quotation') {
-      setReceiptIsDraft(false);
-      setReceiptTxn(res.transaction);
-      notify('Quotation saved.', 'success');
-    } else {
-      notify('Order placed on hold.', 'info');
-    }
-  };
+  }, [cart.length, canApplyDiscounts, handleSaveOrder, notify]);
 
   const handlePreviewDraftReceipt = () => {
     if (cart.length === 0) return;
@@ -514,9 +579,9 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     });
 
     const txn: Transaction = {
-      id: `txn_${Date.now()}`,
-      receiptNumber: `OR-${Date.now().toString().slice(-6)}`,
-      clientMutationId: `mut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: generateFreshMutationId('txn'),
+      receiptNumber: generateReceiptNumber('OR'),
+      clientMutationId: generateFreshMutationId('mut'),
       type: 'sale',
       customerId: customerReference.customerId,
       customerName: customerReference.name,
@@ -555,6 +620,7 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
     setNoteOpen(false);
     setOrderDiscountType('none');
     setOrderDiscountValue(0);
+    autoCustomerDiscountRef.current = null;
     setSelectedTaxRegionId(taxCurr.activeRegionId || '');
     setMobileCartOpen(false);
     setReceiptIsDraft(false);
@@ -651,14 +717,19 @@ export const PosModule: React.FC<PosModuleProps> = ({ layoutTier }) => {
   };
 
   const handleRecallOrder = async (held: Transaction) => {
-    setCart(held.items);
-    setSelectedCustomerId(held.customerId || '');
-    setOrderDiscountType(held.orderDiscountType);
-    setOrderDiscountValue(held.orderDiscountValue);
-    setOrderNotes(held.notes);
-    await deleteHeldOrder(held.id);
-    setRecallModalOpen(false);
-    notify(`Recalled order ${held.receiptNumber}.`, 'info');
+    try {
+      await deleteHeldOrder(held.id);
+      setCart(held.items);
+      setSelectedCustomerId(held.customerId || '');
+      setOrderDiscountType(held.orderDiscountType);
+      setOrderDiscountValue(held.orderDiscountValue);
+      autoCustomerDiscountRef.current = null;
+      setOrderNotes(held.notes);
+      setRecallModalOpen(false);
+      notify(`Recalled order ${held.receiptNumber}.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to recall held order.', 'error');
+    }
   };
 
   const gridColsCls =

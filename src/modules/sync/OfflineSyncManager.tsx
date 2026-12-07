@@ -28,7 +28,7 @@ import type {
   DiagnosticLogEntry,
   OfflineMutation,
   Transaction,
-  TransactionPaymentStatus,
+  PaymentStatus,
 } from '../../shared/types.ts';
 import type { StockMovementType } from '../../types/inventory.ts';
 import { Button, Card, Input, Select, StatusIndicator } from '../../components/ui/Primitives.tsx';
@@ -795,7 +795,7 @@ export const OfflineSyncManager: React.FC<OfflineSyncManagerProps> = ({
                     onChange={(e) =>
                       setEditDraft((prev) => ({
                         ...prev,
-                        paymentStatus: e.target.value as TransactionPaymentStatus,
+                        paymentStatus: e.target.value as PaymentStatus,
                       }))
                     }
                     options={[

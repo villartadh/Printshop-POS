@@ -20,7 +20,7 @@ const PRODUCTION_STATUSES: Array<{ value: ProductionStatus; label: string }> = [
 ];
 
 export const PrintJobsModule: React.FC = () => {
-  const { settings, printJobs, customers, createPrintJob, updatePrintJob } = useApp();
+  const { settings, printJobs, customers, createPrintJob, updatePrintJob, notify } = useApp();
   const taxCurr = settings.taxAndCurrency;
 
   const [viewMode, setViewMode] = useState<'kanban' | 'table' | 'list'>('table');
@@ -60,26 +60,30 @@ export const PrintJobsModule: React.FC = () => {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     const cust = customers.find((c) => c.id === customerId);
-    await createPrintJob({
-      title,
-      customerId: cust?.id || null,
-      customerName: cust?.name || customerName || 'Walk-in Customer',
-      customerPhone: cust?.phone || '',
-      specifications: specs,
-      instructions,
-      attachmentNames: attachments
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      totalAmount: Number(totalAmount) || 0,
-      depositAmount: Number(depositAmount) || 0,
-      deadline: new Date(deadline).toISOString(),
-    });
-    setTitle('');
-    setSpecs('');
-    setInstructions('');
-    setAttachments('');
-    setCreateOpen(false);
+    try {
+      await createPrintJob({
+        title,
+        customerId: cust?.id || null,
+        customerName: cust?.name || customerName || 'Walk-in Customer',
+        customerPhone: cust?.phone || '',
+        specifications: specs,
+        instructions,
+        attachmentNames: attachments
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        totalAmount: Number(totalAmount) || 0,
+        depositAmount: Number(depositAmount) || 0,
+        deadline: new Date(deadline).toISOString(),
+      });
+      setTitle('');
+      setSpecs('');
+      setInstructions('');
+      setAttachments('');
+      setCreateOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create print job.', 'error');
+    }
   };
 
   const statusTone = (s: ProductionStatus) => {
@@ -346,20 +350,38 @@ export const PrintJobsModule: React.FC = () => {
               <Select
                 label="Production Status"
                 value={selectedJob.productionStatus}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const nextStatus = e.target.value as ProductionStatus;
-                  void updatePrintJob(selectedJob.id, { productionStatus: nextStatus });
-                  setSelectedJob({ ...selectedJob, productionStatus: nextStatus });
+                  try {
+                    const updated = await updatePrintJob(selectedJob.id, {
+                      productionStatus: nextStatus,
+                    });
+                    setSelectedJob(updated ?? { ...selectedJob, productionStatus: nextStatus });
+                  } catch (err) {
+                    notify(
+                      err instanceof Error ? err.message : 'Unable to update production status.',
+                      'error',
+                    );
+                  }
                 }}
                 options={PRODUCTION_STATUSES}
               />
               <Select
                 label="Payment Status (Independent)"
                 value={selectedJob.paymentStatus}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const nextPay = e.target.value as PaymentStatus;
-                  void updatePrintJob(selectedJob.id, { paymentStatus: nextPay });
-                  setSelectedJob({ ...selectedJob, paymentStatus: nextPay });
+                  try {
+                    const updated = await updatePrintJob(selectedJob.id, {
+                      paymentStatus: nextPay,
+                    });
+                    setSelectedJob(updated ?? { ...selectedJob, paymentStatus: nextPay });
+                  } catch (err) {
+                    notify(
+                      err instanceof Error ? err.message : 'Unable to update payment status.',
+                      'error',
+                    );
+                  }
                 }}
                 options={[
                   { value: 'unpaid', label: 'Unpaid' },

@@ -77,8 +77,14 @@ describe('RBAC permissions, PIN-only login, and regional/category tax API', () =
     delete process.env.PRINTSHOP_DATA_DIR;
   });
 
-  it('supports PIN-only auto-detected staff login and rejects invalid PINs', async () => {
+  it('requires username or userId for PIN login and rejects invalid PINs', async () => {
+    const missingUserRes = await request(app).post('/api/auth/pin-login').send({
+      pin: '4321',
+    });
+    expect(missingUserRes.status).toBe(400);
+
     const pinLoginRes = await request(app).post('/api/auth/pin-login').send({
+      username: 'cashier1',
       pin: '4321',
     });
     expect(pinLoginRes.status).toBe(200);
@@ -87,6 +93,7 @@ describe('RBAC permissions, PIN-only login, and regional/category tax API', () =
     cashierToken = pinLoginRes.body.token as string;
 
     const mgrLoginRes = await request(app).post('/api/auth/pin-login').send({
+      username: 'manager1',
       pin: '2222',
     });
     expect(mgrLoginRes.status).toBe(200);
@@ -94,6 +101,7 @@ describe('RBAC permissions, PIN-only login, and regional/category tax API', () =
     managerToken = mgrLoginRes.body.token as string;
 
     const badPinRes = await request(app).post('/api/auth/pin-login').send({
+      username: 'cashier1',
       pin: '9999',
     });
     expect(badPinRes.status).toBe(401);

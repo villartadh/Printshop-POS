@@ -3,12 +3,54 @@ import { appendDiagnosticLog } from './offlineDb.ts';
 let memoryAccessToken = '';
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 
+export class NetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NetworkError';
+  }
+}
+
+export function isNetworkError(err: unknown): boolean {
+  if (err instanceof NetworkError) return true;
+  if (err instanceof TypeError) {
+    return /fetch|network|connection|internet|offline/i.test(err.message);
+  }
+  return false;
+}
+
 export function setMemoryToken(token: string) {
   memoryAccessToken = typeof token === 'string' ? token : '';
 }
 
 export function getMemoryToken(): string {
   return memoryAccessToken;
+}
+
+export function getApiBaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_API_BASE_URL === 'string'
+      ? import.meta.env.VITE_API_BASE_URL.trim()
+      : '';
+  let storedUrl = '';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      storedUrl = (localStorage.getItem('printshop_api_base_url') || '').trim();
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
+  const raw = envUrl || storedUrl;
+  return raw ? raw.replace(/\/+$/, '') : '';
+}
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${base}${normalizedPath}`;
 }
 
 export function getDeviceDescriptor(): { deviceId: string; deviceName: string } {
@@ -63,15 +105,15 @@ async function fetchWithTimeout(
     : null;
 
   try {
-    return await fetch(path, {
+    return await fetch(resolveApiUrl(path), {
       ...options,
       signal: options.signal ?? controller?.signal,
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Request timed out. Check your connection and try again.');
+      throw new NetworkError('Request timed out. Check your connection and try again.');
     }
-    throw new Error('Network error: unable to reach the server.');
+    throw new NetworkError('Network error: unable to reach the server.');
   } finally {
     if (timeoutId !== null) {
       clearTimeout(timeoutId);

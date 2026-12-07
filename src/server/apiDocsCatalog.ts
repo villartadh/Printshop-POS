@@ -127,28 +127,25 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
           endpoints: [],
         },
       },
+      ERR_401,
     ],
   },
 
   // ---------------- AUTH & USERS ----------------
   'GET /auth/status': {
-    summary: 'Get initialization & quick-login status',
+    summary: 'Get initialization status',
     description:
-      'Checks whether initial administrator onboarding is needed and lists active users available for quick terminal PIN sign-in.',
+      'Checks whether initial administrator onboarding is needed without enumerating active staff accounts.',
     responses: [
       {
         status: 200,
         label: 'OK',
-        description: 'Initialization flag and public quick-login roster.',
+        description: 'Initialization flag indicating whether setup-admin is required.',
         fields: [
           { name: 'needsSetup', type: 'boolean', required: true, description: 'True when zero active admin users exist.' },
-          { name: 'quickUsers', type: 'Array<{ id, username, fullName, role, hasPin }>', required: true, description: 'Active staff accounts.' },
         ],
         example: {
           needsSetup: false,
-          quickUsers: [
-            { id: 'usr_01', username: 'admin', fullName: 'Maria Santos', role: 'admin', hasPin: true },
-          ],
         },
       },
     ],
@@ -222,20 +219,21 @@ export const API_DOCS_CATALOG: Record<string, EndpointDocSpec> = {
 
   'POST /auth/pin-login': {
     summary: 'Sign in with cashier PIN',
-    description: 'Fast terminal switch or sign-in using a user ID and 4–6 digit numeric PIN.',
+    description: 'Fast terminal switch or sign-in using a user ID or username/email and 4–6 digit numeric PIN.',
     requestBody: {
       contentType: 'application/json',
       fields: [
-        { name: 'userId', type: 'string', required: true, description: 'Target user ID from /api/auth/status.' },
+        { name: 'userId', type: 'string', required: false, description: 'Target user ID (required when switching within an authenticated terminal).' },
+        { name: 'username', type: 'string', required: false, description: 'Username or email (required when userId is not supplied).' },
         { name: 'pin', type: 'string | number', required: true, description: '4–6 digit numeric PIN.' },
         { name: 'deviceId', type: 'string', required: false, description: 'Client terminal identifier.' },
         { name: 'deviceName', type: 'string', required: false, description: 'Human-readable terminal label.' },
       ],
-      example: { userId: 'usr_01JABC', pin: '1234', deviceId: 'pos-desk-1', deviceName: 'Counter Terminal 1' },
+      example: { username: 'cashier1', pin: '1234', deviceId: 'pos-desk-1', deviceName: 'Counter Terminal 1' },
     },
     responses: [
       { status: 200, label: 'OK', description: 'Authenticated session payload.', example: SESSION_EXAMPLE },
-      ERR_400('User and PIN are required.'),
+      ERR_400('Username or operator selection is required for PIN sign-in.'),
       { status: 401, label: 'Unauthorized', description: 'Invalid PIN.', example: { error: 'Invalid cashier PIN.' } },
     ],
   },

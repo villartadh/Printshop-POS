@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Award, CheckCircle2, CreditCard, Plus, ScanBarcode, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import {
@@ -81,9 +81,20 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [pointsToRedeemInput, setPointsToRedeemInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const wasOpenRef = useRef(false);
+  const prevTotalAmountRef = useRef(totalAmount);
+  const splitPaymentsCountRef = useRef(0);
+  splitPaymentsCountRef.current = splitPayments.length;
+  const defaultMethodId = enabledMethods[0]?.id || 'cash';
+
   useEffect(() => {
-    if (open) {
-      setSelectedMethodId(enabledMethods[0]?.id || 'cash');
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setSelectedMethodId(defaultMethodId);
       setTenderAmount(totalAmount.toFixed(taxCurr.decimalPlaces));
       setReferenceNumber('');
       setOperatorVerified(false);
@@ -92,7 +103,40 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setRedeemEnabled(false);
       setPointsToRedeemInput('');
     }
-  }, [open, totalAmount, taxCurr.decimalPlaces]);
+  }, [open, defaultMethodId, totalAmount, taxCurr.decimalPlaces]);
+
+  useEffect(() => {
+    if (!open) {
+      prevTotalAmountRef.current = totalAmount;
+      return;
+    }
+    if (prevTotalAmountRef.current !== totalAmount) {
+      prevTotalAmountRef.current = totalAmount;
+      if (splitPaymentsCountRef.current === 0) {
+        const pts = redeemEnabled
+          ? Math.max(0, Math.floor(Number(pointsToRedeemInput) || 0))
+          : 0;
+        const nextCalc = calculateLoyaltyRedemption(
+          totalAmount,
+          Math.max(0, Math.floor(customerAvailablePoints || 0)),
+          pts,
+          {
+            transactionType: 'sale',
+            hasCustomer: hasLinkedCustomer,
+          },
+        );
+        setTenderAmount(nextCalc.finalTotalAmount.toFixed(taxCurr.decimalPlaces));
+      }
+    }
+  }, [
+    open,
+    totalAmount,
+    taxCurr.decimalPlaces,
+    redeemEnabled,
+    pointsToRedeemInput,
+    customerAvailablePoints,
+    hasLinkedCustomer,
+  ]);
 
   if (!open) return null;
 
@@ -231,6 +275,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
           : undefined;
       await onCompletePayment(finalPayments, allowPartial, redemptionPayload);
       onClose();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to complete payment.', 'error');
     } finally {
       setSubmitting(false);
     }

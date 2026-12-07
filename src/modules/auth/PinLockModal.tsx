@@ -18,7 +18,7 @@ export const PinLockModal: React.FC = () => {
   const safeQuickUsers = Array.isArray(quickUsers) ? quickUsers : [];
   const pinUsers = safeQuickUsers.filter((u) => u.hasPin);
   const [selectedUserId, setSelectedUserId] = useState(
-    session?.user.id || '__auto__',
+    session?.user.id || '',
   );
   const [pin, setPin] = useState('');
   const [password, setPassword] = useState('');
@@ -29,6 +29,10 @@ export const PinLockModal: React.FC = () => {
   if (!isLocked || !session) return null;
 
   const showPasswordForm = usePassword || pinUsers.length === 0;
+  const effectiveUserId =
+    selectedUserId && pinUsers.some((u) => u.id === selectedUserId)
+      ? selectedUserId
+      : session.user.id;
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,8 +42,7 @@ export const PinLockModal: React.FC = () => {
       if (showPasswordForm) {
         await loginWithPassword(session.user.username, password);
       } else {
-        const targetId = selectedUserId === '__auto__' ? null : selectedUserId || session.user.id;
-        await loginWithPin(targetId, pin);
+        await loginWithPin(effectiveUserId, pin);
       }
       setPin('');
       setPassword('');
@@ -96,15 +99,12 @@ export const PinLockModal: React.FC = () => {
           <>
             <Select
               label="Cashier / Operator"
-              value={selectedUserId || session.user.id}
+              value={effectiveUserId}
               onChange={(e) => setSelectedUserId(e.target.value)}
-              options={[
-                { value: '__auto__', label: 'Auto-detect staff from PIN' },
-                ...pinUsers.map((u) => ({
-                  value: u.id,
-                  label: `${u.fullName} (${u.role})`,
-                })),
-              ]}
+              options={pinUsers.map((u) => ({
+                value: u.id,
+                label: `${u.fullName} (${u.role})`,
+              }))}
             />
             <Input
               label="PIN"

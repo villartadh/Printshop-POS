@@ -32,6 +32,7 @@ export const ExpensesReportsModule: React.FC = () => {
     deleteExpense,
     hasPermission,
     setActiveModule,
+    notify,
   } = useApp();
   const taxCurr = settings.taxAndCurrency;
   const canManageExpenses = hasPermission ? hasPermission('manage_expenses') : false;
@@ -393,7 +394,16 @@ export const ExpensesReportsModule: React.FC = () => {
                   canManageExpenses ? (
                     <button
                       type="button"
-                      onClick={() => void deleteExpense(e.id)}
+                      onClick={async () => {
+                        try {
+                          await deleteExpense(e.id);
+                        } catch (err) {
+                          notify(
+                            err instanceof Error ? err.message : 'Unable to delete expense.',
+                            'error',
+                          );
+                        }
+                      }}
                       className="p-1.5 text-[#DC2626] hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -507,17 +517,21 @@ export const ExpensesReportsModule: React.FC = () => {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await createExpense({
-              category: expCategory,
-              description: expDesc,
-              amount: Number(expAmount) || 0,
-              vendor: expVendor,
-              expenseDate: expDate,
-            });
-            setExpDesc('');
-            setExpAmount('');
-            setExpVendor('');
-            setAddExpenseOpen(false);
+            try {
+              await createExpense({
+                category: expCategory,
+                description: expDesc,
+                amount: Number(expAmount) || 0,
+                vendor: expVendor,
+                expenseDate: expDate,
+              });
+              setExpDesc('');
+              setExpAmount('');
+              setExpVendor('');
+              setAddExpenseOpen(false);
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Unable to save expense.', 'error');
+            }
           }}
           className="space-y-3"
         >
